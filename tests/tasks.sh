@@ -211,8 +211,8 @@ rookery task archive epic >/dev/null
 rookery task add --id lead-task "Lead task" >/dev/null
 rookery task add --id worker-task --parent lead-task "Worker task" >/dev/null
 rookery task assign worker-task beta >/dev/null
-if rookery task done lead-task 2>/dev/null; then fail "task done ignored an open child"; fi
-rookery task done --recursive lead-task >/dev/null
+if rookery task "done" lead-task 2>/dev/null; then fail "task done ignored an open child"; fi
+rookery task "done" --recursive lead-task >/dev/null
 [ -f "$ROOKERY_BASE/beta.clean" ] || fail "recursive task done missed the child workspace"
 rookery task assign --move board-task beta >/dev/null
 
