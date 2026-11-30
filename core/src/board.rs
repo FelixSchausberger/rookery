@@ -347,13 +347,14 @@ impl Board {
 
     /// The TUI's five derived lanes. Roots are tasks with no parent (or a
     /// parent the store no longer has); their children travel with them and
-    /// never occupy a lane of their own. A workspace with no open task is its
-    /// own row; archived tasks are hidden.
+    /// never occupy a lane of their own. A workspace with no visible task is
+    /// its own row; a done task stays grouped until its last workspace is
+    /// removed, and archived tasks are hidden.
     pub fn lanes(&self) -> Vec<LaneView> {
-        let open: BTreeMap<&str, &Task> = self
+        let visible: BTreeMap<&str, &Task> = self
             .tasks
             .iter()
-            .filter(|task| task.status == "open")
+            .filter(|task| task.status != "archived")
             .map(|task| (task.id.as_str(), task))
             .collect();
         let mut grouped: BTreeMap<String, Vec<WorkspaceRow>> = BTreeMap::new();
@@ -363,7 +364,7 @@ impl Board {
                 continue;
             }
             match workspace.task.as_deref() {
-                Some(id) if open.contains_key(id) => {
+                Some(id) if visible.contains_key(id) => {
                     grouped
                         .entry(id.to_string())
                         .or_default()
@@ -372,7 +373,7 @@ impl Board {
                 _ => standalone.push(workspace.clone()),
             }
         }
-        let mut views: BTreeMap<String, TaskView> = open
+        let mut views: BTreeMap<String, TaskView> = visible
             .iter()
             .map(|(id, task)| {
                 let mut workspaces = grouped.remove(*id).unwrap_or_default();
@@ -392,7 +393,7 @@ impl Board {
         let mut roots: Vec<TaskView> = Vec::new();
         let root_ids: Vec<String> = views
             .keys()
-            .filter(|id| is_root(&open, id))
+            .filter(|id| is_root(&visible, id))
             .cloned()
             .collect();
         for id in root_ids {
@@ -454,14 +455,14 @@ impl Board {
 /// A task is a root when it has no parent, a missing or archived parent, a
 /// self-link, or a parent that is itself a child. The last case turns a
 /// hand-edited two-level chain into roots rather than losing either task.
-fn is_root(open: &BTreeMap<&str, &Task>, id: &str) -> bool {
-    let Some(task) = open.get(id) else {
+fn is_root(visible: &BTreeMap<&str, &Task>, id: &str) -> bool {
+    let Some(task) = visible.get(id) else {
         return false;
     };
     match task.parent.as_deref() {
         None => true,
         Some(parent) if parent == id => true,
-        Some(parent) => match open.get(parent) {
+        Some(parent) => match visible.get(parent) {
             None => true,
             Some(parent_task) => parent_task.parent.is_some(),
         },
@@ -1031,6 +1032,37 @@ mod tests {
         assert_eq!(grouped.workspaces.len(), 2);
         let loose = active.tasks.iter().find(|view| view.id.is_none()).unwrap();
         assert_eq!(loose.title, "A loose seat");
+    }
+
+    #[test]
+    fn done_tasks_stay_grouped_with_their_workspaces() {
+        let mut finished = row("ws-finished", State::Merged);
+        finished.task = Some("finished".to_string());
+        finished.clean = Some(CleanInfo::default());
+        let board = Board {
+            workspaces: vec![finished],
+            tasks: vec![Task {
+                status: "done".to_string(),
+                ..task("finished", "Finished task", vec!["ws-finished"])
+            }],
+        };
+        let lanes = board.lanes();
+        let to_clean = lanes
+            .iter()
+            .find(|lane| lane.lane == Lane::ToClean)
+            .unwrap();
+        assert_eq!(to_clean.tasks.len(), 1);
+        assert_eq!(to_clean.tasks[0].id.as_deref(), Some("finished"));
+        assert_eq!(to_clean.tasks[0].title, "Finished task");
+        assert!(lanes.iter().all(|lane| {
+            lane.tasks.iter().all(|view| {
+                view.id.is_some()
+                    || view
+                        .workspaces
+                        .iter()
+                        .all(|row| row.workspace != "ws-finished")
+            })
+        }));
     }
 
     #[test]
