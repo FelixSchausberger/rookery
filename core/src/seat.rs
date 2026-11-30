@@ -148,6 +148,19 @@ fn pane_run(bin: &str, pane: &str, command: &str) -> Result<()> {
     Err(Error::message("cannot run the pane"))
 }
 
+fn wait_for_workspace(name: &str, timeout: Duration) -> Result<bool> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if jj::exists(name)? {
+            return Ok(true);
+        }
+        if Instant::now() >= deadline {
+            return Ok(false);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 fn tab_focus(bin: &str, tab: &str) -> Result<()> {
     let output = Command::new(bin)
         .args(["tab", "focus", tab])
@@ -480,7 +493,7 @@ pub fn herdr(config: &Config, options: &HerdrOptions) -> Result<HerdrSeat> {
     approve_envrc(config, &tab_root);
 
     let program = if config.v2 { "opencode2" } else { "opencode" };
-    let (dir, inner) = if jj::exists(&task)? {
+    let (dir, inner, created) = if jj::exists(&task)? {
         let dir = realpath_m(&jj::ws_root_for(config, &task)?);
         approve_envrc(config, &dir);
         let snapshot = ProcSnapshot::scan(None);
@@ -499,7 +512,7 @@ pub fn herdr(config: &Config, options: &HerdrOptions) -> Result<HerdrSeat> {
             inner.push(' ');
             inner.push_str(&shell_quote(argument));
         }
-        (dir, inner)
+        (dir, inner, false)
     } else {
         let dir = config.ws_dir(&task);
         let executable = config.rookery_bin.to_string_lossy().into_owned();
@@ -521,7 +534,7 @@ pub fn herdr(config: &Config, options: &HerdrOptions) -> Result<HerdrSeat> {
                 inner.push_str(&shell_quote(argument));
             }
         }
-        (dir, inner)
+        (dir, inner, true)
     };
 
     let (pane, tab, workspace) = tab_create(
@@ -535,6 +548,15 @@ pub fn herdr(config: &Config, options: &HerdrOptions) -> Result<HerdrSeat> {
     if let Err(_err) = pane_run(&config.herdr_bin, &pane, &inner) {
         return Err(Error::message(format!(
             "rookery herdr: tab created, but the agent did not start; run 'rookery {task}' in it"
+        )));
+    }
+    // `herdr pane run` starts the pane command and may return before the new
+    // workspace is registered; the JSON promises a `dir` the caller can use
+    // immediately. Wait for the workspace the pane creates, and fail loudly
+    // instead of returning a path that does not exist yet.
+    if created && !wait_for_workspace(&task, Duration::from_secs(5))? {
+        return Err(Error::message(format!(
+            "rookery herdr: tab {tab} pane {pane} did not create workspace '{task}' within 5s; inspect the pane"
         )));
     }
 
