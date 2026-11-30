@@ -284,7 +284,8 @@ seat=$(rookery herdr --task board-task --json)
 [ "$(printf '%s' "$seat" | jq -r '.task_id')" = "board-task" ] || fail "herdr --task did not report the task: $seat"
 ws=$(printf '%s' "$seat" | jq -r '.task')
 [ "$ws" = "board-task" ] || fail "herdr --task picked an unexpected workspace name: $seat"
-jj --ignore-working-copy workspace list -T 'name ++ "\n"' | grep -qx "board-task" || fail "herdr --task did not create the workspace"
+names=$(jj --ignore-working-copy workspace list -T 'name ++ "\n"' 2>&1)
+printf '%s\n' "$names" | grep -qx "board-task" || fail "herdr --task did not create the workspace (cwd=$PWD root=$(jj workspace root 2>&1), names=$names)"
 printf '%s\n' "$(jq -r '.tasks[] | select(.id == "board-task") | .workspaces[]' "$ROOKERY_BASE/tasks.json")" | grep -qx "board-task" || fail "herdr --task did not assign the workspace"
 seat2=$(rookery herdr --task board-task --json)
 [ "$(printf '%s' "$seat2" | jq -r '.task')" = "board-task-2" ] || fail "a second seat did not suffix: $seat2"
