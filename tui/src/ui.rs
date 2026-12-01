@@ -570,6 +570,9 @@ fn detail_lines(app: &App, width: usize) -> Vec<Line<'static>> {
         ));
     }
     lines.push(Line::styled(truncate(card.title(), width), title_style()));
+    if let Some(role) = card.view.role {
+        lines.push(Line::styled(role.as_str().to_string(), dim_style()));
+    }
     if let Some(parent) = card.parent() {
         lines.push(Line::styled(
             truncate(&format!("child of {parent}"), width),
@@ -597,6 +600,18 @@ fn detail_lines(app: &App, width: usize) -> Vec<Line<'static>> {
                 lines.push(Line::styled(line, dim_style()));
             }
         }
+    }
+    if let Some(pr) = &card.view.pr {
+        lines.push(Line::styled(
+            truncate(&format!("pr {pr}"), width),
+            dim_style(),
+        ));
+    }
+    if let Some(report) = &card.view.report {
+        lines.push(Line::styled(
+            truncate(&format!("report {report}"), width),
+            dim_style(),
+        ));
     }
 
     if !card.children().is_empty() {

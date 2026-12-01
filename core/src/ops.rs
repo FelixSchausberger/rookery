@@ -252,3 +252,26 @@ pub fn task_note(config: &Config, task: &str, text: &str) -> Result<String> {
     Store::new(&config.base).note(task, text)?;
     Ok(format!("rookery: task '{task}' note added"))
 }
+
+/// Record the board facts a worker task carries. `--clear` drops both; a flag
+/// with an empty value clears that one fact. The lifecycle is not touched.
+pub fn task_fact(
+    config: &Config,
+    task: &str,
+    pr: Option<&str>,
+    report: Option<&str>,
+    clear: bool,
+) -> Result<String> {
+    let store = Store::new(&config.base);
+    if clear {
+        store.clear_facts(task)?;
+        return Ok(format!("rookery: task '{task}' facts cleared"));
+    }
+    if pr.is_none() && report.is_none() {
+        return Err(Error::usage(
+            "rookery task fact: --pr, --report or --clear is required",
+        ));
+    }
+    store.set_facts(task, pr, report)?;
+    Ok(format!("rookery: task '{task}' facts updated"))
+}

@@ -2,19 +2,19 @@ rookery board  3 cards  3 workspaces   live 1  session 0  wait 0  conflict 0  st
 Backlog 0 · 0ws                 Active 3 · 3ws                  Review 0 · 0ws                   Blocked 0 · 0ws                 To Clean 0 · 0ws
 (no workspaces yet)             ╭─────────────────────────────╮ (no merged or in-flight work)    (no waits or conflicts)         (no cleanup marks)
                                 │Lead the release            1│
-                                │#lead · 2 sub · updated 1h   │
+                                │#lead · orchestrator · 2 sub…│
                                 │1 unpushed · 2 merged        │
                                 │1 live                       │
                                 │▸ ws-lead merged live 1h     │
                                 ╰─────────────────────────────╯
                                   ╭───────────────────────────╮
                                   │↳ Draft the notes         1│
-                                  │#worker-a · updated 1h     │
+                                  │#worker-a · worker · updat…│
                                   │1 unpushed                 │
                                   ╰───────────────────────────╯
                                   ╭───────────────────────────╮
                                   │↳ Check the build         1│
-                                  │#worker-b · updated 2h     │
+                                  │#worker-b · worker · updat…│
                                   │1 merged                   │
                                   ╰───────────────────────────╯
 

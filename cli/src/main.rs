@@ -20,12 +20,14 @@ Usage:
   rookery seat [--json]
   rookery title <text...>
   rookery ls [--counts|--board|--json] [--refresh]
+  rookery ls --tasks [--json] [--refresh]  task-first lanes with roles and facts
   rookery task add [--id ID] [--parent ID] [--notes TEXT] <title...>
   rookery task parent [--clear] <child> [<parent>]
   rookery task assign [--move] <task> <workspace>
   rookery task list [--json]
   rookery task done [--recursive] <task>
   rookery task note <task> <text...>
+  rookery task fact <task> [--pr URL] [--report PATH] [--clear]
   rookery task archive <task>
   rookery clean [--current|<workspace>] [--unmark]
   rookery clean --apply
@@ -109,6 +111,10 @@ enum Cmd {
         counts: bool,
         #[arg(long)]
         board: bool,
+        /// Render the task-first lanes over the task tree; combine with --json
+        /// for the task-first read model.
+        #[arg(long)]
+        tasks: bool,
         #[arg(long)]
         json: bool,
         #[arg(long)]
@@ -205,6 +211,15 @@ enum TaskCmd {
         #[arg(required = true, trailing_var_arg = true)]
         text: Vec<String>,
     },
+    Fact {
+        task: String,
+        #[arg(long)]
+        pr: Option<String>,
+        #[arg(long)]
+        report: Option<String>,
+        #[arg(long)]
+        clear: bool,
+    },
     Archive {
         task: String,
     },
@@ -299,9 +314,24 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Ls {
             counts,
             board,
+            tasks,
             json,
             refresh,
         } => {
+            if tasks {
+                if counts || board {
+                    return Err(Error::usage(
+                        "rookery ls: --tasks takes neither --counts nor --board",
+                    ));
+                }
+                let board = Board::load(&config, refresh, true)?;
+                if json {
+                    print!("{}", board.render_tasks_json());
+                } else {
+                    print!("{}", board.render_tasks());
+                }
+                return Ok(());
+            }
             let mode = if counts {
                 0
             } else if board {
@@ -507,6 +537,25 @@ fn run_task(config: &Config, command: TaskCmd) -> Result<()> {
         }
         TaskCmd::Note { task, text } => {
             let message = rookery_core::ops::task_note(config, &task, &text.join(" "))?;
+            println!("{message}");
+            Ok(())
+        }
+        TaskCmd::Fact {
+            task,
+            pr,
+            report,
+            clear,
+        } => {
+            if clear && (pr.is_some() || report.is_some()) {
+                return Err(Error::usage("rookery task fact: --clear takes no fact"));
+            }
+            let message = rookery_core::ops::task_fact(
+                config,
+                &task,
+                pr.as_deref(),
+                report.as_deref(),
+                clear,
+            )?;
             println!("{message}");
             Ok(())
         }

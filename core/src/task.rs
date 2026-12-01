@@ -32,6 +32,14 @@ pub struct Task {
     pub parent: Option<String>,
     pub workspaces: Vec<String>,
     pub notes: String,
+    /// The task's pull request, as a URL or forge number. The orchestrator
+    /// writes it; the lifecycle never depends on it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pr: Option<String>,
+    /// The path to the task's structured report, absolute or relative to the
+    /// base. The orchestrator writes it once the worker report is collected.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub report: Option<String>,
     pub created: i64,
     pub updated: i64,
 }
@@ -204,6 +212,8 @@ impl Store {
                 parent: parent.map(str::to_string),
                 workspaces: Vec::new(),
                 notes: notes.to_string(),
+                pr: None,
+                report: None,
                 created: now,
                 updated: now,
             });
@@ -324,6 +334,38 @@ impl Store {
             }
             target.updated = now_secs();
             target.notes.push_str(&format!("- {text}"));
+            Ok(())
+        })
+    }
+
+    /// Set the facts the board shows. `None` leaves a fact unchanged; an empty
+    /// string clears it. The lifecycle and the notes are untouched, so a
+    /// finished task can still collect its report before it is archived.
+    pub fn set_facts(&self, id: &str, pr: Option<&str>, report: Option<&str>) -> Result<()> {
+        self.mutate(|store| {
+            let Some(target) = store.tasks.iter_mut().find(|task| task.id == id) else {
+                return Err(Error::refused(format!("rookery: no task named {id}")));
+            };
+            if let Some(pr) = pr {
+                target.pr = (!pr.is_empty()).then(|| pr.to_string());
+            }
+            if let Some(report) = report {
+                target.report = (!report.is_empty()).then(|| report.to_string());
+            }
+            target.updated = now_secs();
+            Ok(())
+        })
+    }
+
+    /// Drop both facts. The board stops showing them; nothing else changes.
+    pub fn clear_facts(&self, id: &str) -> Result<()> {
+        self.mutate(|store| {
+            let Some(target) = store.tasks.iter_mut().find(|task| task.id == id) else {
+                return Err(Error::refused(format!("rookery: no task named {id}")));
+            };
+            target.pr = None;
+            target.report = None;
+            target.updated = now_secs();
             Ok(())
         })
     }
@@ -529,6 +571,34 @@ mod tests {
         assert!(store.archive_if_empty_done("t").unwrap());
         assert_eq!(store.status("t").unwrap().as_deref(), Some(ARCHIVED));
         assert!(!store.archive_if_empty_done("t").unwrap());
+    }
+
+    #[test]
+    fn facts_round_trip_and_clear() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path());
+        store.add("t", "T", "", None).unwrap();
+        store
+            .set_facts(
+                "t",
+                Some("https://example.invalid/pr/1"),
+                Some("reports/t.md"),
+            )
+            .unwrap();
+        let task = store.task("t").unwrap().unwrap();
+        assert_eq!(task.pr.as_deref(), Some("https://example.invalid/pr/1"));
+        assert_eq!(task.report.as_deref(), Some("reports/t.md"));
+
+        store.set_facts("t", Some(""), None).unwrap();
+        let task = store.task("t").unwrap().unwrap();
+        assert_eq!(task.pr, None);
+        assert_eq!(task.report.as_deref(), Some("reports/t.md"));
+
+        store.clear_facts("t").unwrap();
+        let task = store.task("t").unwrap().unwrap();
+        assert_eq!(task.pr, None);
+        assert_eq!(task.report, None);
+        assert!(store.set_facts("missing", Some("x"), None).is_err());
     }
 
     #[test]
