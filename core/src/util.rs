@@ -42,6 +42,14 @@ pub fn xdg_cache(sub: &str) -> PathBuf {
         .join(sub)
 }
 
+pub fn xdg_config(sub: &str) -> PathBuf {
+    std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home().join(".config"))
+        .join(sub)
+}
+
 /// The shell tests writability with access(2); the workspace base falls back
 /// exactly the same way when the configured or sibling directory is read-only.
 pub fn is_writable(path: &Path) -> bool {

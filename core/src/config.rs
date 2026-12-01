@@ -1,5 +1,5 @@
 use crate::error::{Error, Result};
-use crate::util::{home, is_writable, xdg_cache, xdg_data};
+use crate::util::{home, is_writable, xdg_cache, xdg_config, xdg_data};
 use regex::Regex;
 use std::env;
 use std::path::{Path, PathBuf};
@@ -64,6 +64,11 @@ pub struct Config {
     pub session_archive: PathBuf,
     /// The agent CLI that owns the session database; overridable for V2.
     pub agent_bin: String,
+    /// Base URL of the running agent service API. Unset leaves a dead
+    /// top-level conversation in the database; set, `reap` archives it.
+    pub agent_api: Option<String>,
+    /// Service config written by the agent server, holding the API password.
+    pub agent_service_config: PathBuf,
     pub cache_dir: PathBuf,
     /// The board cache's repository identity. Computed on the first board read
     /// and shared by every clone, so a long-lived TUI does not re-run
@@ -110,6 +115,10 @@ impl Config {
                 .unwrap_or_else(|| xdg_data("rookery").join("sessions")),
             agent_bin: env_nonempty("ROOKERY_AGENT_BIN")
                 .unwrap_or_else(|| if v2 { "opencode2" } else { "opencode" }.to_string()),
+            agent_api: env_nonempty("ROOKERY_AGENT_API"),
+            agent_service_config: env_nonempty("ROOKERY_AGENT_SERVICE_CONFIG")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| xdg_config("opencode").join("service-prod.json")),
             cache_dir: xdg_cache("rookery"),
             repo_id: Arc::new(OnceLock::new()),
             herdr_bin: env_nonempty("HERDR_BIN_PATH").unwrap_or_else(|| "herdr".to_string()),

@@ -47,11 +47,14 @@ do not introduce it beyond the `SeatBackend` and `SessionProvider` traits.
   lane.
 - The default reaper prunes child subagent transcripts whose whole subtree is
   older than `ROOKERY_REAP_CHILD_AGE`, and never deletes a top-level
-  conversation: that is the person's review record. `reap --roots` is the
-  explicit pass for a root whose directory is gone. Every member is exported and
-  validated before any delete; one failed export keeps the whole tree. A live
-  workspace and a subdirectory of one are never touched. The agent entry point
-  is the same one the seats use (`ROOKERY_V2`/`ROOKERY_AGENT_BIN`).
+  conversation: that is the person's review record. With `ROOKERY_AGENT_API`
+  set it archives a root whose directory is gone through the agent service
+  API, because the running server owns the session database; without it the
+  conversation stays. `reap --roots` is the explicit pass that exports and
+  deletes a dead root. Every member is exported and validated before any
+  delete; one failed export keeps the whole tree. A live workspace and a
+  subdirectory of one are never touched. The agent entry point is the same one
+  the seats use (`ROOKERY_V2`/`ROOKERY_AGENT_BIN`).
 - The task status is the lifecycle authority: `open` holds its workspaces out
   of `gc` and `clean --apply`, `done` releases them, `archived` hides the task.
   `task done` must refuse a caller inside a grouped workspace; only the lead

@@ -3,6 +3,15 @@ use rusqlite::{Connection, OpenFlags};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+/// A session id is used in API paths and as an archive directory name, so it
+/// must not carry a path separator or a traversal component.
+pub fn valid_id(value: &str) -> bool {
+    value.starts_with("ses_")
+        && value
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || character == '_')
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SessionRow {
     pub directory: String,
