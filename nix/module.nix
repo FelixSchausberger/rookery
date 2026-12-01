@@ -48,6 +48,12 @@ inputs: {
       "ROOKERY_HOOK_POST_DELETE"
       cfg.hooks.postDelete
     ]
+    ++ lib.optionals (cfg.agentApi != "") ["--set-default" "ROOKERY_AGENT_API" cfg.agentApi]
+    ++ lib.optionals (cfg.agentServiceConfig != "") [
+      "--set-default"
+      "ROOKERY_AGENT_SERVICE_CONFIG"
+      cfg.agentServiceConfig
+    ]
     ++ lib.optionals (cfg.base != null) ["--set-default" "ROOKERY_BASE" cfg.base];
 
   finalPackage =
@@ -111,6 +117,28 @@ in {
       type = lib.types.ints.positive;
       default = 14;
       description = "Days after which a parked workspace resurfaces as a gc nudge.";
+    };
+
+    agentApi = lib.mkOption {
+      type = lib.types.str;
+      default = "";
+      example = "http://127.0.0.1:4096";
+      description = ''
+        Base URL of the running agent service API. When set, `reap` archives a
+        top-level conversation whose workspace is gone through the API; the
+        server owns the session database, so the reaper never writes it. Empty
+        leaves those conversations in place.
+      '';
+    };
+
+    agentServiceConfig = lib.mkOption {
+      type = lib.types.str;
+      default = "";
+      example = "/home/user/.config/opencode/service-prod.json";
+      description = ''
+        Service config written by the agent server, holding the API password.
+        Empty uses `$XDG_CONFIG_HOME/opencode/service-prod.json`.
+      '';
     };
 
     hooks = {
@@ -250,7 +278,8 @@ in {
           cd "$repo"
           ${cfg.finalPackage}/bin/rookery gc
           # gc removes the stale directories; the reaper prunes child
-          # subagent transcripts and keeps every top-level conversation.
+          # subagent transcripts and archives a dead top-level conversation
+          # when an agent API is configured.
           ${cfg.finalPackage}/bin/rookery reap
         '');
       };

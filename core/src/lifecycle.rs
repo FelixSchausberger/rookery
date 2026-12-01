@@ -1,8 +1,9 @@
+use crate::agent_api::AgentApi;
 use crate::board::ProcSnapshot;
 use crate::config::Config;
 use crate::error::{Error, Result};
 use crate::jj::{self, State};
-use crate::session::{SessionProvider, SqliteSessions};
+use crate::session::{self, SessionProvider, SessionRoot, SqliteSessions};
 use crate::task::{self, Store};
 use crate::util::{now_ms, now_secs, realpath_m, remove_with_rip, touched_since, valid_task};
 use std::collections::{HashMap, HashSet};
@@ -653,15 +654,6 @@ pub fn clean_apply(config: &Config, warnings: &mut Vec<String>) -> Result<Vec<Li
     Ok(lines)
 }
 
-/// A session id is used as an archive directory name, so it must not carry a
-/// path separator or a traversal component.
-fn valid_session_id(value: &str) -> bool {
-    value.starts_with("ses_")
-        && value
-            .chars()
-            .all(|character| character.is_ascii_alphanumeric() || character == '_')
-}
-
 fn archive_slug(value: &str) -> String {
     let slug: String = value
         .chars()
@@ -689,7 +681,7 @@ fn export_tree(
     top: &str,
     archive_id: &str,
 ) -> std::result::Result<(), String> {
-    if !valid_session_id(top) || !valid_session_id(archive_id) {
+    if !session::valid_id(top) || !session::valid_id(archive_id) {
         return Err("unexpected session id".to_string());
     }
     let members = provider.tree_members(top);
@@ -700,7 +692,7 @@ fn export_tree(
     fs::create_dir_all(&archive)
         .map_err(|err| format!("cannot create {}: {err}", archive.display()))?;
     for (member, slug) in &members {
-        if !valid_session_id(member) {
+        if !session::valid_id(member) {
             return Err(format!("unexpected member id '{member}'"));
         }
         let output = Command::new(&config.agent_bin)
@@ -724,9 +716,11 @@ fn export_tree(
 /// Prune child subagent transcripts and, only with `roots`, export and delete
 /// top-level conversations whose working directory is gone. A top-level
 /// conversation is the person's review record: the default pass never deletes
-/// one. The export is written before any delete, and one failed member abandons
-/// the whole tree, so a conversation is never deleted without a readable
-/// archive.
+/// one. With `ROOKERY_AGENT_API` configured it archives a dead top-level
+/// conversation through the agent service instead, which keeps the history out
+/// of the live session list without touching the database the server owns. The
+/// export is written before any delete, and one failed member abandons the
+/// whole tree, so a conversation is never deleted without a readable archive.
 pub fn reap(config: &Config, dry_run: bool, roots: bool) -> Result<Vec<Line>> {
     let mut lines = Vec::new();
     if !config.session_db.is_file() {
@@ -745,8 +739,16 @@ pub fn reap(config: &Config, dry_run: bool, roots: bool) -> Result<Vec<Line>> {
     let top_count = top_level.len();
 
     let mut exported = 0;
+    let mut archived = 0;
     let mut kept = 0;
     let mut roots_deleted = 0;
+
+    // A session started in a subdirectory of a live workspace is not dead
+    // just because that subdirectory is gone.
+    let workspaces: Vec<PathBuf> = jj::workspace_list()?
+        .into_iter()
+        .map(|entry| realpath_m(entry.root.as_deref().unwrap_or(&config.ws_dir(&entry.name))))
+        .collect();
 
     if !roots {
         let age = config.reap_child_age.max(0);
@@ -794,11 +796,15 @@ pub fn reap(config: &Config, dry_run: bool, roots: bool) -> Result<Vec<Line>> {
                 )));
             }
         }
+        archived = archive_dead_roots(
+            config,
+            &top_level,
+            &workspaces,
+            dry_run,
+            &mut kept,
+            &mut lines,
+        );
     } else {
-        let workspaces: Vec<PathBuf> = jj::workspace_list()?
-            .into_iter()
-            .map(|entry| realpath_m(entry.root.as_deref().unwrap_or(&config.ws_dir(&entry.name))))
-            .collect();
         lines.push(Line::out(
             "rookery reap: explicit --roots pass; live top-level conversations are kept",
         ));
@@ -808,7 +814,7 @@ pub fn reap(config: &Config, dry_run: bool, roots: bool) -> Result<Vec<Line>> {
                 .as_deref()
                 .unwrap_or("(no title)")
                 .replace('\n', " ");
-            if !valid_session_id(&root.id) {
+            if !session::valid_id(&root.id) {
                 lines.push(Line::err(format!(
                     "rookery reap: keeping '{}' (unexpected session id)",
                     root.id
@@ -864,11 +870,102 @@ pub fn reap(config: &Config, dry_run: bool, roots: bool) -> Result<Vec<Line>> {
         }
     }
 
-    lines.push(Line::out(format!(
-        "rookery reap: {exported} conversations exported and deleted, {kept} kept; {} top-level conversations kept",
-        top_count - roots_deleted
-    )));
+    if roots {
+        lines.push(Line::out(format!(
+            "rookery reap: {exported} conversations exported and deleted, {kept} kept; {} top-level conversations kept",
+            top_count - roots_deleted
+        )));
+    } else {
+        lines.push(Line::out(format!(
+            "rookery reap: {exported} children exported and deleted, {archived} dead conversations archived, {kept} kept; {} top-level conversations kept",
+            top_count - archived
+        )));
+    }
     Ok(lines)
+}
+
+/// Archive dead top-level conversations through the agent service API.
+///
+/// The running server owns the database, so the archive flag goes through the
+/// API rather than a concurrent write. Without `ROOKERY_AGENT_API` the
+/// conversations stay in place; the function reports nothing and returns 0.
+/// A conversation is a candidate when its directory and every live workspace
+/// are gone, exactly like the `--roots` pass. Roots that fail to archive stay
+/// in the database and count as kept.
+fn archive_dead_roots(
+    config: &Config,
+    roots: &[SessionRoot],
+    workspaces: &[PathBuf],
+    dry_run: bool,
+    kept: &mut usize,
+    lines: &mut Vec<Line>,
+) -> usize {
+    let dead: Vec<&SessionRoot> = roots
+        .iter()
+        .filter(|root| {
+            let dir = realpath_m(Path::new(&root.directory));
+            !dir.is_dir()
+                && !workspaces
+                    .iter()
+                    .any(|workspace| dir == *workspace || dir.starts_with(workspace))
+        })
+        .collect();
+    if dead.is_empty() {
+        return 0;
+    }
+    let Some(url) = config.agent_api.as_deref() else {
+        return 0;
+    };
+    let api = match AgentApi::load(url, &config.agent_service_config) {
+        Ok(api) => api,
+        Err(err) => {
+            lines.push(Line::err(format!(
+                "rookery reap: keeping {} dead top-level conversation(s) ({err})",
+                dead.len()
+            )));
+            return 0;
+        }
+    };
+    let mut archived = 0;
+    for root in dead {
+        let label = root
+            .title
+            .as_deref()
+            .unwrap_or("(no title)")
+            .replace('\n', " ");
+        if !session::valid_id(&root.id) {
+            *kept += 1;
+            lines.push(Line::err(format!(
+                "rookery reap: keeping '{}' (unexpected session id)",
+                root.id
+            )));
+            continue;
+        }
+        if dry_run {
+            lines.push(Line::out(format!(
+                "rookery reap: would archive '{}' ({label})",
+                root.id
+            )));
+            continue;
+        }
+        match api.archive(&root.id) {
+            Ok(()) => {
+                archived += 1;
+                lines.push(Line::out(format!(
+                    "rookery reap: archived '{}' ({label})",
+                    root.id
+                )));
+            }
+            Err(err) => {
+                *kept += 1;
+                lines.push(Line::err(format!(
+                    "rookery reap: keeping '{}' ({err})",
+                    root.id
+                )));
+            }
+        }
+    }
+    archived
 }
 
 fn wait_marker(config: &Config, workspace: &str) -> Option<(String, i64)> {

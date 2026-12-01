@@ -54,6 +54,7 @@
           pkgs.gnused
           pkgs.coreutils
           pkgs.bash
+          pkgs.netcat-openbsd
         ];
         workspaceSrc = pkgs.lib.cleanSourceWith {
           src = ./.;
@@ -175,6 +176,7 @@
             pkgs.rustc
             pkgs.rustfmt
             pkgs.clippy
+            pkgs.netcat-openbsd
           ];
           name = "rookery";
         };

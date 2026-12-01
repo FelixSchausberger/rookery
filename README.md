@@ -62,31 +62,31 @@ and `cargo build --release -p rookery-tui`. The v0.4.0 shell remains as
 
 ## Commands
 
-| command                                                              | effect                                                                                |
-| -------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
-| `rookery <task> [-- <opencode args>]`                                | create a workspace and start OpenCode there                                           |
-| `rookery herdr [--json] [--no-focus] [--wait] [--task ID] [<task>]`  | create a workspace in a new herdr tab and start OpenCode                              |
-| `rookery tab <task>`                                                 | create a workspace in a new zellij tab                                                |
-| `rookery seat [--json]`                                              | print the calling agent's herdr workspace, tab, and pane                              |
-| `rookery title <text...>`                                            | claim the current seat: describe, rename the workspace and tab                        |
-| `rookery ls [--counts\|--board\|--json] [--refresh]`                 | classify every workspace                                                              |
-| `rookery task add [--id ID] [--parent ID] [--notes TEXT] <title...>` | create a backlog task or a child of an existing task                                  |
-| `rookery task parent [--clear] <child> [<parent>]`                   | set or clear a task's parent                                                          |
-| `rookery task assign [--move] <task> <workspace>`                    | group an existing workspace under a task                                              |
-| `rookery task list [--json]`                                         | list tasks and their workspaces                                                       |
-| `rookery task done [--recursive] <task>`                             | lead-only: mark the workspaces, or a whole subtree, for cleanup                       |
-| `rookery task note <task> <text...>`                                 | append a decision or follow-up to the task's notes                                    |
-| `rookery task archive <task>`                                        | archive a task whose workspaces are gone                                              |
-| `rookery clean [--current\|<workspace>]`                             | mark a workspace for the cleanup sweep                                                |
-| `rookery clean --unmark [--current\|<workspace>]`                    | clear the cleanup mark                                                                |
-| `rookery clean --apply`                                              | remove marked workspaces that are safe to remove                                      |
-| `rookery open <workspace\|task>`                                     | focus a workspace's seat, starting one in a new tab when none runs                    |
-| `rookery wait <task> [reason...]`                                    | park a workspace; gc keeps it until `rookery go`                                      |
-| `rookery go <task>`                                                  | release a parked workspace                                                            |
-| `rookery done [--force] <task>`                                      | remove a finished workspace                                                           |
-| `rookery rm [--force] <task>`                                        | remove a workspace                                                                    |
-| `rookery gc`                                                         | reclaim empty and merged workspaces idle past the age gate                            |
-| `rookery reap [--dry-run] [--roots]`                                 | prune child subagent transcripts; `--roots` also deletes dead top-level conversations |
+| command                                                              | effect                                                                                     |
+| -------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| `rookery <task> [-- <opencode args>]`                                | create a workspace and start OpenCode there                                                |
+| `rookery herdr [--json] [--no-focus] [--wait] [--task ID] [<task>]`  | create a workspace in a new herdr tab and start OpenCode                                   |
+| `rookery tab <task>`                                                 | create a workspace in a new zellij tab                                                     |
+| `rookery seat [--json]`                                              | print the calling agent's herdr workspace, tab, and pane                                   |
+| `rookery title <text...>`                                            | claim the current seat: describe, rename the workspace and tab                             |
+| `rookery ls [--counts\|--board\|--json] [--refresh]`                 | classify every workspace                                                                   |
+| `rookery task add [--id ID] [--parent ID] [--notes TEXT] <title...>` | create a backlog task or a child of an existing task                                       |
+| `rookery task parent [--clear] <child> [<parent>]`                   | set or clear a task's parent                                                               |
+| `rookery task assign [--move] <task> <workspace>`                    | group an existing workspace under a task                                                   |
+| `rookery task list [--json]`                                         | list tasks and their workspaces                                                            |
+| `rookery task done [--recursive] <task>`                             | lead-only: mark the workspaces, or a whole subtree, for cleanup                            |
+| `rookery task note <task> <text...>`                                 | append a decision or follow-up to the task's notes                                         |
+| `rookery task archive <task>`                                        | archive a task whose workspaces are gone                                                   |
+| `rookery clean [--current\|<workspace>]`                             | mark a workspace for the cleanup sweep                                                     |
+| `rookery clean --unmark [--current\|<workspace>]`                    | clear the cleanup mark                                                                     |
+| `rookery clean --apply`                                              | remove marked workspaces that are safe to remove                                           |
+| `rookery open <workspace\|task>`                                     | focus a workspace's seat, starting one in a new tab when none runs                         |
+| `rookery wait <task> [reason...]`                                    | park a workspace; gc keeps it until `rookery go`                                           |
+| `rookery go <task>`                                                  | release a parked workspace                                                                 |
+| `rookery done [--force] <task>`                                      | remove a finished workspace                                                                |
+| `rookery rm [--force] <task>`                                        | remove a workspace                                                                         |
+| `rookery gc`                                                         | reclaim empty and merged workspaces idle past the age gate                                 |
+| `rookery reap [--dry-run] [--roots]`                                 | prune child subagent transcripts; archive or `--roots`-delete dead top-level conversations |
 
 `rookery help` prints the usage and never creates a workspace; without it the
 external-subcommand fallback would treat `help` as a task name.
@@ -291,16 +291,22 @@ whose whole subtree has been idle longer than `ROOKERY_REAP_CHILD_AGE` (default
 `${ROOKERY_SESSION_ARCHIVE:-$XDG_DATA_HOME/rookery/sessions}/<root>/`, every
 export is validated as JSON, and only then is the child tree deleted through
 the agent CLI. A top-level conversation is never touched by the default pass;
-it is the person's review record and survives its workspace. `--roots` is the
-explicit escape hatch: it exports and deletes a top-level conversation whose
-directory is gone. One failed export keeps the whole tree; a live workspace and
-a subdirectory of one are never touched. `--dry-run` lists the candidates
-without exporting or deleting.
+it is the person's review record and survives its workspace. With
+`ROOKERY_AGENT_API` set, the default pass archives one whose directory is gone
+through the agent service API: the conversation keeps its history but leaves
+the live session list, and the reaper never writes the database the running
+server owns. `--roots` is the explicit escape hatch: it exports and deletes a
+top-level conversation whose directory is gone. One failed export keeps the
+whole tree; a live workspace and a subdirectory of one are never touched.
+`--dry-run` lists the candidates without exporting, archiving or deleting.
 
 The reaper uses the same agent entry point as the seats: `opencode2` when
 `ROOKERY_V2=1`, `opencode` otherwise, overridable with `ROOKERY_AGENT_BIN`. The
 module's `gc` service runs `gc` and then `reap`; a host without the agent
-database reports it and exits cleanly.
+database reports it and exits cleanly. Archiving reads the service password
+from `${ROOKERY_AGENT_SERVICE_CONFIG:-$XDG_CONFIG_HOME/opencode/service-prod.json}`
+and speaks plain HTTP to the loopback endpoint, so the core needs no HTTP
+client.
 
 ## Configuration
 
@@ -308,18 +314,20 @@ The module options cover the base directory, workspace prefix, trunk, gc gates
 and schedule, and the four lifecycle hooks. Every one maps to an environment
 variable:
 
-| option            | variable                  | default                                                                    |
-| ----------------- | ------------------------- | -------------------------------------------------------------------------- |
-| `base`            | `ROOKERY_BASE`            | sibling of the workspace, then `$XDG_DATA_HOME/ocws`, then `/tmp/opencode` |
-| `workspacePrefix` | `ROOKERY_WS_PREFIX`       | `ws-`                                                                      |
-| `trunk`           | `ROOKERY_TRUNK`           | `main@origin`                                                              |
-| `gc.age`          | `ROOKERY_GC_AGE`          | `86400`                                                                    |
-| `gc.emptyAge`     | `ROOKERY_GC_EMPTY_AGE`    | `21600`                                                                    |
-| `gc.sessionAge`   | `ROOKERY_GC_SESSION_AGE`  | `604800`                                                                   |
-| `gc.reapChildAge` | `ROOKERY_REAP_CHILD_AGE`  | `604800`                                                                   |
-| `waitStaleDays`   | `ROOKERY_WAIT_STALE_DAYS` | `14`                                                                       |
-| `gc.onCalendar`   |                           | `daily`                                                                    |
-| `hooks.*`         | `ROOKERY_HOOK_*`          | empty                                                                      |
+| option               | variable                       | default                                                                    |
+| -------------------- | ------------------------------ | -------------------------------------------------------------------------- |
+| `base`               | `ROOKERY_BASE`                 | sibling of the workspace, then `$XDG_DATA_HOME/ocws`, then `/tmp/opencode` |
+| `workspacePrefix`    | `ROOKERY_WS_PREFIX`            | `ws-`                                                                      |
+| `trunk`              | `ROOKERY_TRUNK`                | `main@origin`                                                              |
+| `gc.age`             | `ROOKERY_GC_AGE`               | `86400`                                                                    |
+| `gc.emptyAge`        | `ROOKERY_GC_EMPTY_AGE`         | `21600`                                                                    |
+| `gc.sessionAge`      | `ROOKERY_GC_SESSION_AGE`       | `604800`                                                                   |
+| `gc.reapChildAge`    | `ROOKERY_REAP_CHILD_AGE`       | `604800`                                                                   |
+| `waitStaleDays`      | `ROOKERY_WAIT_STALE_DAYS`      | `14`                                                                       |
+| `agentApi`           | `ROOKERY_AGENT_API`            | empty; `reap` leaves dead top-level conversations in place                 |
+| `agentServiceConfig` | `ROOKERY_AGENT_SERVICE_CONFIG` | `$XDG_CONFIG_HOME/opencode/service-prod.json`                              |
+| `gc.onCalendar`      |                                | `daily`                                                                    |
+| `hooks.*`            | `ROOKERY_HOOK_*`               | empty                                                                      |
 
 `gc.enable` installs a `rookery-gc` systemd user service and timer. The service
 exits cleanly when `gc.repo` is absent, so a host whose checkout is optional
@@ -337,6 +345,11 @@ The TUI has no environment counterpart.
   child subagent transcript is pruned; top-level conversations are never
   pruned by the default pass
 - `ROOKERY_SESSION_ARCHIVE` sets the `reap` export directory
+- `ROOKERY_AGENT_API` (empty by default) is the loopback base URL of the
+  running agent service; when set, `reap` archives a dead top-level
+  conversation through it
+- `ROOKERY_AGENT_SERVICE_CONFIG` overrides the service config the archive
+  password is read from
 - `ROOKERY_TASK_STALE_DAYS` (default 14) surfaces an open task that has not
   been touched; `task note` resets the clock
 - `ROOKERY_BOARD_JOBS` (default 8, clamped 1-32) bounds the board's parallel work

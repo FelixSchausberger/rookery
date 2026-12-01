@@ -21,12 +21,13 @@ work=$(mktemp -d)
 trap 'chmod -R u+w "$work" 2>/dev/null; rm -rf "$work"' EXIT
 export HOME="$work/home"
 export XDG_CACHE_HOME="$work/cache"
+export XDG_CONFIG_HOME="$work/config"
 export XDG_DATA_HOME="$work/data"
 export ROOKERY_BASE="$work/base"
 export ROOKERY_SESSION_ARCHIVE="$work/archive"
 export ROOKERY_REAP_CHILD_AGE=3600
 export FAKE_OPENCODE_LOG="$work/opencode.log"
-mkdir -p "$HOME" "$XDG_CACHE_HOME" "$XDG_DATA_HOME" "$ROOKERY_BASE" "$work/bin"
+mkdir -p "$HOME" "$XDG_CACHE_HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$ROOKERY_BASE" "$work/bin"
 : >"$FAKE_OPENCODE_LOG"
 
 bash_bin="$(command -v bash)"
@@ -118,7 +119,7 @@ out=$(rookery reap 2>&1)
 printf '%s' "$out" | grep -Fq "exported and deleted child 'ses_dead_child'" || fail "dead child was not pruned: $out"
 printf '%s' "$out" | grep -Fq "exported and deleted child 'ses_live_old_child'" || fail "old live child was not pruned: $out"
 printf '%s' "$out" | grep -Fq "keeping child 'ses_fail_child'" || fail "failed export did not keep its tree: $out"
-printf '%s' "$out" | grep -Fq "2 conversations exported and deleted, 1 kept; 5 top-level conversations kept" || fail "summary is wrong: $out"
+printf '%s' "$out" | grep -Fq "2 children exported and deleted, 0 dead conversations archived, 1 kept; 5 top-level conversations kept" || fail "summary is wrong: $out"
 printf '%s' "$out" | grep -Fq "exported and deleted 'ses_dead'" && fail "a top-level conversation was deleted by default: $out"
 
 grep -Fqx "export ses_dead_child" "$FAKE_OPENCODE_LOG" || fail "child export missing"
@@ -137,6 +138,35 @@ grep -Fqx "export ses_fail_grandchild" "$FAKE_OPENCODE_LOG" || fail "failing tre
 [ -f "$ROOKERY_SESSION_ARCHIVE/ses_live_old/ses_live_old_child-live-old-child.json" ] || fail "live child export missing from archive"
 [ -f "$ROOKERY_SESSION_ARCHIVE/ses_fail/ses_fail_child-fail-child.json" ] || fail "the successful part of the failing tree was not archived"
 [ ! -f "$ROOKERY_SESSION_ARCHIVE/ses_fail/ses_fail_grandchild-fail-grandchild.json" ] || fail "a failed export was archived"
+
+# --- dead roots archived through the agent API --------------------------
+# The running server owns the session database, so the reaper archives a dead
+# top-level conversation through the API instead of a concurrent write. The
+# one-shot listener reads the whole request before its stdin closes, then
+# answers 200.
+mkdir -p "$XDG_CONFIG_HOME/opencode"
+printf '{"password":"secret"}' >"$XDG_CONFIG_HOME/opencode/service-prod.json"
+api_port=$((20000 + (RANDOM % 20000)))
+: >"$work/api-request.txt"
+(
+	printf 'HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n'
+	sleep 0.5
+) | nc -N -l 127.0.0.1 "$api_port" >"$work/api-request.txt" &
+api_server=$!
+sleep 0.2
+
+out=$(ROOKERY_AGENT_API="http://127.0.0.1:$api_port" rookery reap --dry-run 2>&1)
+printf '%s' "$out" | grep -Fq "would archive 'ses_dead' (Dead conversation)" || fail "dead root was not listed for archiving: $out"
+printf '%s' "$out" | grep -Fq "would archive 'ses_live" && fail "a live root was listed for archiving: $out"
+
+out=$(ROOKERY_AGENT_API="http://127.0.0.1:$api_port" rookery reap 2>&1)
+wait "$api_server" || true
+printf '%s' "$out" | grep -Fq "archived 'ses_dead' (Dead conversation)" || fail "dead root was not archived: $out"
+printf '%s' "$out" | grep -Fq "2 children exported and deleted, 1 dead conversations archived, 1 kept; 4 top-level conversations kept" || fail "archive summary is wrong: $out"
+grep -Fq "PATCH /api/session/ses_dead HTTP/1.1" "$work/api-request.txt" || fail "archive request line is wrong: $(cat "$work/api-request.txt")"
+grep -Fq "Authorization: Basic b3BlbmNvZGU6c2VjcmV0" "$work/api-request.txt" || fail "archive request has no basic credentials"
+! grep -Fqx "delete ses_dead" "$FAKE_OPENCODE_LOG" || fail "an archived conversation was deleted"
+[ ! -f "$ROOKERY_SESSION_ARCHIVE/ses_dead/ses_dead-dead.json" ] || fail "an archived conversation was exported"
 
 # --- explicit root pass, dry run ----------------------------------------
 out=$(rookery reap --roots --dry-run 2>&1)
