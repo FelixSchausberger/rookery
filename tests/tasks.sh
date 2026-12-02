@@ -210,6 +210,9 @@ printf '%s' "$out" | grep -Fq "worker  Leaf" || fail "task-first board did not l
 printf '%s' "$out" | grep -Fq "pr https://example.invalid/pr/9" || fail "task-first board did not show the PR"
 rookery ls --tasks --json | jq -e '[.lanes[].tasks[] | select(.id == "epic" and .role == "orchestrator")] | length == 1' >/dev/null 2>&1 || fail "task-first JSON did not carry the orchestrator role"
 rookery ls --tasks --json | jq -e '[.lanes[].tasks[] | select(.id == "epic")][0].children[0] | select(.id == "leaf" and .role == "worker" and .report == "reports/leaf.md")' >/dev/null 2>&1 || fail "task-first JSON did not carry the worker facts"
+[ "$(rookery ls --tasks --json | jq -r '[.lanes[].lane] | join(",")')" = "ready,orchestrating,needs_you,review,done,stray,paused" ] || fail "task-first lane vocabulary changed: $(rookery ls --tasks --json | jq -r '[.lanes[].lane] | join(",")')"
+rookery ls --tasks --json | jq -e '[.lanes[] | select(.lane == "ready") | .tasks[] | select(.id == "epic")] | length == 1' >/dev/null 2>&1 || fail "a task with no work is not ready"
+printf '%s' "$out" | grep -Fq "NEEDS YOU (" || fail "task-first text lost the needs-you heading: $out"
 if rookery ls --tasks --board 2>/dev/null; then fail "--tasks accepted --board"; fi
 if rookery task fact leaf --clear --pr x 2>/dev/null; then fail "--clear accepted a fact"; fi
 rookery task fact leaf --clear >/dev/null

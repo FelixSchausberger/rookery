@@ -1067,6 +1067,7 @@ mod tests {
         let view = TaskView {
             id: Some(id.to_string()),
             title: title.to_string(),
+            status: "open".to_string(),
             role: Some(Role::Orchestrator),
             pr: None,
             report: None,
