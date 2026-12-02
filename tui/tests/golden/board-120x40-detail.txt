@@ -33,8 +33,8 @@ Backlog 1 · 0ws         Active 2 · 3ws          Review 1 · 1ws           Bloc
 │enter open  d mark  p parent                                                                                          │
 │#polish                                                                                                               │
 │Polish the cards                                                                                                      │
+│orchestrator                                                                                                          │
 │created 2d · updated 30m                                                                                              │
 │ws-polish                                                                                                             │
-│merged · 1h                                                                                                           │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 enter open  d mark  space collapse  i detail  ? help

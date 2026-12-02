@@ -1,7 +1,7 @@
 // The board's presentation model: cards, their aggregates, and the lines the
 // terminal draws. The core derives the five lanes; this module only orders and
 // formats them. Nothing here reads jj or the task store.
-use crate::model::{Board, Clean, Hold, Lane, State, Task, TaskView, Wait, Workspace};
+use crate::model::{Board, Clean, Hold, Lane, Role, State, Task, TaskView, Wait, Workspace};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use std::cmp::Reverse;
@@ -422,6 +422,22 @@ impl Card {
         }
     }
 
+    /// The PR and report facts, shortened to the card's width.
+    fn facts(&self, width: usize) -> Option<String> {
+        let mut parts = Vec::new();
+        if let Some(pr) = &self.view.pr {
+            parts.push(format!("pr {pr}"));
+        }
+        if let Some(report) = &self.view.report {
+            parts.push(format!("report {report}"));
+        }
+        if parts.is_empty() {
+            None
+        } else {
+            Some(join_fitting(&parts, width))
+        }
+    }
+
     /// The aggregate state and marker line. Parts are appended while they fit
     /// the card; the detail pane has the complete list.
     pub fn badges(&self, width: usize) -> Option<String> {
@@ -588,15 +604,29 @@ impl Card {
             detail.push_str(&context);
         }
         if !self.children().is_empty() {
+            let label = format!("orchestrator · {} sub", self.children().len());
             detail = if detail.is_empty() {
-                format!("lead · {} sub", self.children().len())
+                label
             } else {
-                format!("lead · {} sub · {detail}", self.children().len())
+                format!("{label} · {detail}")
+            };
+        } else if self.view.role == Some(Role::Worker) {
+            let label = "worker".to_string();
+            detail = if detail.is_empty() {
+                label
+            } else {
+                format!("{label} · {detail}")
             };
         }
         if !detail.is_empty() {
             lines.push(Line::styled(
                 truncate(&format!("  {detail}"), width),
+                dim_style(),
+            ));
+        }
+        if let Some(facts) = self.facts(available) {
+            lines.push(Line::styled(
+                truncate(&format!("  {facts}"), width),
                 dim_style(),
             ));
         }
@@ -659,8 +689,12 @@ impl Card {
         if let Some(id) = self.id() {
             meta.push(format!("#{id}"));
         }
-        if !self.children.is_empty() {
-            meta.push(format!("{} sub", self.children.len()));
+        match self.view.role {
+            Some(Role::Worker) => meta.push("worker".to_string()),
+            Some(Role::Orchestrator) if !self.children.is_empty() => {
+                meta.push(format!("orchestrator · {} sub", self.children.len()));
+            }
+            _ => {}
         }
         if let Some(age) = self.activity_age(now) {
             meta.push(format!("updated {}", relative_age(age)));
@@ -677,6 +711,18 @@ impl Card {
         }
         if let Some(context) = self.context() {
             content.push(Line::styled(truncate(&context, inner), dim_style()));
+        }
+        if let Some(pr) = &self.view.pr {
+            content.push(Line::styled(
+                truncate(&format!("pr {pr}"), inner),
+                dim_style(),
+            ));
+        }
+        if let Some(report) = &self.view.report {
+            content.push(Line::styled(
+                truncate(&format!("report {report}"), inner),
+                dim_style(),
+            ));
         }
 
         if expanded {
@@ -1021,6 +1067,9 @@ mod tests {
         let view = TaskView {
             id: Some(id.to_string()),
             title: title.to_string(),
+            role: Some(Role::Orchestrator),
+            pr: None,
+            report: None,
             parent: None,
             workspaces,
             children: Vec::new(),

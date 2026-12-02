@@ -200,6 +200,21 @@ if rookery task add --id deep --parent leaf "Deep" 2>/dev/null; then fail "a two
 if rookery task parent epic leaf 2>/dev/null; then fail "a parent was made a child of its child"; fi
 if rookery task parent leaf leaf 2>/dev/null; then fail "a task was made its own parent"; fi
 if rookery task parent leaf missing 2>/dev/null; then fail "a missing parent was accepted"; fi
+
+# Facts are additive task fields the board renders; roles follow the tree.
+rookery task fact leaf --pr https://example.invalid/pr/9 --report reports/leaf.md >/dev/null
+printf '%s\n' "$(rookery task list --json)" | jq -e 'select(.id == "leaf" and .pr == "https://example.invalid/pr/9" and .report == "reports/leaf.md")' >/dev/null 2>&1 || fail "task fact did not store"
+out=$(rookery ls --tasks)
+printf '%s' "$out" | grep -Fq "orchestrator  Epic" || fail "task-first board did not label the root an orchestrator: $out"
+printf '%s' "$out" | grep -Fq "worker  Leaf" || fail "task-first board did not label the child a worker: $out"
+printf '%s' "$out" | grep -Fq "pr https://example.invalid/pr/9" || fail "task-first board did not show the PR"
+rookery ls --tasks --json | jq -e '[.lanes[].tasks[] | select(.id == "epic" and .role == "orchestrator")] | length == 1' >/dev/null 2>&1 || fail "task-first JSON did not carry the orchestrator role"
+rookery ls --tasks --json | jq -e '[.lanes[].tasks[] | select(.id == "epic")][0].children[0] | select(.id == "leaf" and .role == "worker" and .report == "reports/leaf.md")' >/dev/null 2>&1 || fail "task-first JSON did not carry the worker facts"
+if rookery ls --tasks --board 2>/dev/null; then fail "--tasks accepted --board"; fi
+if rookery task fact leaf --clear --pr x 2>/dev/null; then fail "--clear accepted a fact"; fi
+rookery task fact leaf --clear >/dev/null
+printf '%s\n' "$(rookery task list --json)" | jq -e 'select(.id == "leaf" and (has("pr") | not) and (has("report") | not))' >/dev/null 2>&1 || fail "--clear did not drop the facts"
+
 if rookery task archive epic 2>/dev/null; then fail "archiving a parent with an open child succeeded"; fi
 rookery task parent --clear leaf >/dev/null
 printf '%s\n' "$(rookery task list --json)" | jq -e 'select(.id == "leaf" and (has("parent") | not))' >/dev/null 2>&1 || fail "--clear did not make a root"

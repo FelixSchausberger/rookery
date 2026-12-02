@@ -278,6 +278,51 @@ impl Board {
         out
     }
 
+    /// The task-first board: the five lanes over the task tree. Roles and facts
+    /// come from the task store; the text is for a terminal without the TUI.
+    pub fn render_tasks(&self) -> String {
+        let mut out = String::from(
+            "rookery tasks - lanes over the task tree; roles and facts come from the task store\n",
+        );
+        for lane in self.lanes() {
+            out.push('\n');
+            out.push_str(&format!(
+                "{} ({})\n",
+                lane.lane.title().to_uppercase(),
+                lane.tasks.len()
+            ));
+            if lane.tasks.is_empty() {
+                out.push_str("  (empty)\n");
+                continue;
+            }
+            for view in &lane.tasks {
+                append_task(&mut out, view, 1);
+            }
+        }
+        out
+    }
+
+    /// The task-first read model as one JSON document. The workspace-first
+    /// `render_json` stays the `ls --json` contract.
+    pub fn render_tasks_json(&self) -> String {
+        let lanes = self.lanes();
+        let doc = TasksDoc {
+            version: 1,
+            lanes: lanes
+                .iter()
+                .map(|lane| TasksLane {
+                    lane: lane.lane.as_str(),
+                    title: lane.lane.title(),
+                    tasks: lane.tasks.iter().map(tasks_task).collect(),
+                })
+                .collect(),
+        };
+        match serde_json::to_string(&doc) {
+            Ok(body) => format!("{body}\n"),
+            Err(_) => String::new(),
+        }
+    }
+
     pub fn render_table(&self, trunk: &str, stale_days: i64) -> String {
         let counts = self.counts(stale_days);
         let mut out = String::from("Workspace states:\n");
@@ -383,6 +428,9 @@ impl Board {
                     TaskView {
                         id: Some((*id).to_string()),
                         title: task.title.clone(),
+                        role: None,
+                        pr: task.pr.clone(),
+                        report: task.report.clone(),
                         parent: task.parent.clone(),
                         workspaces,
                         children: Vec::new(),
@@ -408,15 +456,18 @@ impl Board {
             for child_id in child_ids {
                 if let Some(mut child) = views.remove(&child_id) {
                     child.parent = Some(id.clone());
+                    child.role = Some(Role::Worker);
                     view.children.push(child);
                 }
             }
             view.parent = None;
+            view.role = Some(Role::Orchestrator);
             roots.push(view);
         }
         // Defensive: a hand-edited deeper or cyclic link must not hide a task.
         while let Some((_, mut view)) = views.pop_first() {
             view.parent = None;
+            view.role = Some(Role::Orchestrator);
             roots.push(view);
         }
         for workspace in standalone {
@@ -428,6 +479,9 @@ impl Board {
             roots.push(TaskView {
                 id: None,
                 title,
+                role: None,
+                pr: None,
+                report: None,
                 parent: None,
                 workspaces: vec![workspace],
                 children: Vec::new(),
@@ -494,6 +548,34 @@ fn append_section(out: &mut String, heading: &str, rows: &[String]) {
     for row in rows {
         out.push_str(row);
         out.push('\n');
+    }
+}
+
+fn append_task(out: &mut String, view: &TaskView, depth: usize) {
+    let indent = "  ".repeat(depth);
+    let role = view.role.map(Role::as_str).unwrap_or("workspace");
+    let id = view
+        .id
+        .as_deref()
+        .map(|id| format!("  #{id}"))
+        .unwrap_or_default();
+    out.push_str(&format!("{indent}{role}  {}{id}\n", view.title));
+    if let Some(pr) = &view.pr {
+        out.push_str(&format!("{indent}  pr {pr}\n"));
+    }
+    if let Some(report) = &view.report {
+        out.push_str(&format!("{indent}  report {report}\n"));
+    }
+    for workspace in &view.workspaces {
+        out.push_str(&format!(
+            "{indent}  {}  {} {}\n",
+            workspace.workspace,
+            workspace.state.as_str(),
+            workspace.hold.as_str()
+        ));
+    }
+    for child in &view.children {
+        append_task(out, child, depth + 1);
     }
 }
 
@@ -848,6 +930,63 @@ struct WaitJson<'a> {
     age: i64,
 }
 
+#[derive(Serialize)]
+struct TasksDoc<'a> {
+    version: u32,
+    lanes: Vec<TasksLane<'a>>,
+}
+
+#[derive(Serialize)]
+struct TasksLane<'a> {
+    lane: &'static str,
+    title: &'static str,
+    tasks: Vec<TasksTask<'a>>,
+}
+
+#[derive(Serialize)]
+struct TasksTask<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    id: Option<&'a str>,
+    title: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    role: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pr: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    report: Option<&'a str>,
+    workspaces: Vec<TasksWorkspace<'a>>,
+    children: Vec<TasksTask<'a>>,
+}
+
+#[derive(Serialize)]
+struct TasksWorkspace<'a> {
+    workspace: &'a str,
+    state: &'static str,
+    hold: &'static str,
+    description: &'a str,
+}
+
+fn tasks_task(view: &TaskView) -> TasksTask<'_> {
+    TasksTask {
+        id: view.id.as_deref(),
+        title: &view.title,
+        role: view.role.map(Role::as_str),
+        pr: view.pr.as_deref(),
+        report: view.report.as_deref(),
+        workspaces: view
+            .workspaces
+            .iter()
+            .map(|workspace| TasksWorkspace {
+                workspace: &workspace.workspace,
+                state: workspace.state.as_str(),
+                hold: workspace.hold.as_str(),
+                description: &workspace.description,
+            })
+            .collect(),
+        children: view.children.iter().map(tasks_task).collect(),
+    }
+}
+
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Lane {
     #[default]
@@ -877,6 +1016,17 @@ impl Lane {
         }
     }
 
+    /// The stable key in the task-first JSON.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Lane::Backlog => "backlog",
+            Lane::Active => "active",
+            Lane::Review => "review",
+            Lane::Blocked => "blocked",
+            Lane::ToClean => "to-clean",
+        }
+    }
+
     fn index(self) -> usize {
         match self {
             Lane::Backlog => 0,
@@ -892,11 +1042,35 @@ impl Lane {
 pub struct TaskView {
     pub id: Option<String>,
     pub title: String,
+    /// A root task owns the work and is the orchestrator; a child is a worker.
+    /// A workspace row with no task has no role.
+    pub role: Option<Role>,
+    /// The task's PR and report facts, copied from the store for the card. A
+    /// standalone workspace row has none.
+    pub pr: Option<String>,
+    pub report: Option<String>,
     /// Set on a child card; a root has no parent (or a link the store dropped).
     pub parent: Option<String>,
     pub workspaces: Vec<WorkspaceRow>,
     /// One level of child task cards. Lanes are derived from the whole subtree.
     pub children: Vec<TaskView>,
+}
+
+/// The task's place in the one-level tree. Roots orchestrate; children work.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Role {
+    Orchestrator,
+    Worker,
+}
+
+impl Role {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Orchestrator => "orchestrator",
+            Self::Worker => "worker",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -1063,6 +1237,74 @@ mod tests {
                         .all(|row| row.workspace != "ws-finished")
             })
         }));
+    }
+
+    #[test]
+    fn roles_follow_the_tree_and_facts_reach_the_read_model() {
+        let mut lead_ws = row("lead", State::Unpushed);
+        lead_ws.task = Some("lead".to_string());
+        let mut child_ws = row("child", State::Merged);
+        child_ws.task = Some("child".to_string());
+        let lead = Task {
+            pr: Some("https://example.invalid/pr/2".to_string()),
+            ..task("lead", "The lead", vec!["lead"])
+        };
+        let child = Task {
+            parent: Some("lead".to_string()),
+            report: Some("reports/child.md".to_string()),
+            ..task("child", "The child", vec!["child"])
+        };
+        let board = Board {
+            workspaces: vec![lead_ws, child_ws],
+            tasks: vec![lead, child],
+        };
+        let lanes = board.lanes();
+        let root = lanes
+            .iter()
+            .flat_map(|lane| &lane.tasks)
+            .find(|view| view.id.as_deref() == Some("lead"))
+            .unwrap();
+        assert_eq!(root.role, Some(Role::Orchestrator));
+        assert_eq!(root.pr.as_deref(), Some("https://example.invalid/pr/2"));
+        assert_eq!(root.children.len(), 1);
+        assert_eq!(root.children[0].role, Some(Role::Worker));
+        assert_eq!(root.children[0].report.as_deref(), Some("reports/child.md"));
+
+        let text = board.render_tasks();
+        assert!(text.contains("orchestrator  The lead"));
+        assert!(text.contains("pr https://example.invalid/pr/2"));
+        assert!(text.contains("worker  The child"));
+
+        let doc: serde_json::Value =
+            serde_json::from_str(board.render_tasks_json().trim()).unwrap();
+        assert_eq!(doc["version"], 1);
+        let mut tasks = Vec::new();
+        for lane in doc["lanes"].as_array().unwrap() {
+            for task in lane["tasks"].as_array().unwrap() {
+                tasks.push(task);
+            }
+        }
+        let lead = tasks
+            .iter()
+            .find(|task| task["id"] == "lead")
+            .expect("lead in the task-first JSON");
+        assert_eq!(lead["role"], "orchestrator");
+        assert_eq!(lead["pr"], "https://example.invalid/pr/2");
+        assert_eq!(lead["children"][0]["role"], "worker");
+        assert_eq!(lead["children"][0]["report"], "reports/child.md");
+    }
+
+    #[test]
+    fn a_standalone_workspace_has_no_role_or_facts() {
+        let board = Board {
+            workspaces: vec![row("loose", State::Unpushed)],
+            tasks: Vec::new(),
+        };
+        let lanes = board.lanes();
+        let task = lanes.iter().flat_map(|lane| &lane.tasks).next().unwrap();
+        assert_eq!(task.role, None);
+        assert_eq!(task.pr, None);
+        assert_eq!(task.report, None);
     }
 
     #[test]
