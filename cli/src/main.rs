@@ -25,9 +25,11 @@ Usage:
   rookery task parent [--clear] <child> [<parent>]
   rookery task assign [--move] <task> <workspace>
   rookery task list [--json]
+  rookery task lead <task> [workspace]
+  rookery task release <task>
   rookery task done [--recursive] <task>
   rookery task note <task> <text...>
-  rookery task fact <task> [--pr URL] [--report PATH] [--clear]
+  rookery task fact <task> [--pr URL] [--pr-state STATE] [--report PATH] [--clear]
   rookery task archive <task>
   rookery clean [--current|<workspace>] [--unmark]
   rookery clean --apply
@@ -201,6 +203,13 @@ enum TaskCmd {
         #[arg(long)]
         json: bool,
     },
+    Lead {
+        task: String,
+        workspace: Option<String>,
+    },
+    Release {
+        task: String,
+    },
     Done {
         #[arg(long)]
         recursive: bool,
@@ -215,6 +224,8 @@ enum TaskCmd {
         task: String,
         #[arg(long)]
         pr: Option<String>,
+        #[arg(long = "pr-state")]
+        pr_state: Option<String>,
         #[arg(long)]
         report: Option<String>,
         #[arg(long)]
@@ -326,7 +337,7 @@ fn run(cli: Cli) -> Result<()> {
                 }
                 let board = Board::load(&config, refresh, true)?;
                 if json {
-                    print!("{}", board.render_tasks_json());
+                    print!("{}", board.render_tasks_json(&config.base));
                 } else {
                     print!("{}", board.render_tasks());
                 }
@@ -530,6 +541,16 @@ fn run_task(config: &Config, command: TaskCmd) -> Result<()> {
             }
             Ok(())
         }
+        TaskCmd::Lead { task, workspace } => {
+            let message = rookery_core::ops::task_lead(config, &task, workspace.as_deref())?;
+            println!("{message}");
+            Ok(())
+        }
+        TaskCmd::Release { task } => {
+            let message = rookery_core::ops::task_release(config, &task)?;
+            println!("{message}");
+            Ok(())
+        }
         TaskCmd::Done { recursive, task } => {
             let lines = rookery_core::ops::task_done(config, &task, recursive)?;
             print_lines(&lines);
@@ -543,10 +564,11 @@ fn run_task(config: &Config, command: TaskCmd) -> Result<()> {
         TaskCmd::Fact {
             task,
             pr,
+            pr_state,
             report,
             clear,
         } => {
-            if clear && (pr.is_some() || report.is_some()) {
+            if clear && (pr.is_some() || report.is_some() || pr_state.is_some()) {
                 return Err(Error::usage("rookery task fact: --clear takes no fact"));
             }
             let message = rookery_core::ops::task_fact(
@@ -554,6 +576,7 @@ fn run_task(config: &Config, command: TaskCmd) -> Result<()> {
                 &task,
                 pr.as_deref(),
                 report.as_deref(),
+                pr_state.as_deref(),
                 clear,
             )?;
             println!("{message}");

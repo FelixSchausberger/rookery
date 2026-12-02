@@ -1070,10 +1070,14 @@ mod tests {
             status: "open".to_string(),
             role: Some(Role::Orchestrator),
             pr: None,
+            pr_state: None,
             report: None,
+            orchestrator: None,
             parent: None,
             workspaces,
             children: Vec::new(),
+            cleanup_eligible: None,
+            cleanup_blockers: Vec::new(),
         };
         Card {
             key: CardKey::Task(id.to_string()),

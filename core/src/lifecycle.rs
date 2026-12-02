@@ -264,7 +264,9 @@ pub fn rip_workspace(config: &Config, task: &str, warnings: &mut Vec<String>) ->
         remove_with_rip(&clean)?;
     }
     let store = Store::new(&config.base);
-    let owner = store.ws_task(task);
+    // The workspace may be a grouped worker or the task's lead seat; both
+    // links must follow the removal.
+    let owner = store.ws_task(task).or_else(|| store.lead_task(task));
     if owner.is_some() && store.drop_ws(task).is_err() {
         warnings.push(format!(
             "rookery: could not update the task store for '{task}'"
@@ -307,27 +309,35 @@ pub fn gc(config: &Config, fetch_first: bool, warnings: &mut Vec<String>) -> Res
         jj::fetch();
     }
     let store = Store::new(&config.base);
-    let open_tasks: HashMap<String, (String, i64)> = match store.read() {
-        Ok(state) => {
-            let mut open = HashMap::new();
-            for task in state.tasks {
-                if task.status != task::OPEN {
-                    continue;
+    let (open_tasks, lead_seats): (HashMap<String, (String, i64)>, HashMap<String, String>) =
+        match store.read() {
+            Ok(state) => {
+                let mut open = HashMap::new();
+                let mut leads = HashMap::new();
+                for task in state.tasks {
+                    if task.status == task::ARCHIVED {
+                        continue;
+                    }
+                    if let Some(workspace) = task.orchestrator.clone() {
+                        leads.insert(workspace, task.id.clone());
+                    }
+                    if task.status != task::OPEN {
+                        continue;
+                    }
+                    let id = task.id;
+                    let updated = task.updated;
+                    for workspace in task.workspaces {
+                        open.insert(workspace, (id.clone(), updated));
+                    }
                 }
-                let id = task.id;
-                let updated = task.updated;
-                for workspace in task.workspaces {
-                    open.insert(workspace, (id.clone(), updated));
-                }
+                (open, leads)
             }
-            open
-        }
-        Err(_) => {
-            return Ok(vec![Line::err(
-                "rookery gc: task store is unreadable; skipping (unknown never means empty)",
-            )]);
-        }
-    };
+            Err(_) => {
+                return Ok(vec![Line::err(
+                    "rookery gc: task store is unreadable; skipping (unknown never means empty)",
+                )]);
+            }
+        };
     let mut nudged: HashSet<String> = HashSet::new();
     let workspaces = jj::workspace_list()?;
     let known: HashSet<String> = workspaces.iter().map(|entry| entry.name.clone()).collect();
@@ -391,6 +401,15 @@ pub fn gc(config: &Config, fetch_first: bool, warnings: &mut Vec<String>) -> Res
                     "rookery gc: task '{id}' has been open {days} days - finish it ('rookery task done {id}') or record why with 'rookery task note {id} ...'"
                 )));
             }
+            continue;
+        }
+        // The lead seat is the person's review record: it stays until the
+        // lead task is released, even after the task itself is done.
+        if let Some(id) = lead_seats.get(&entry.name) {
+            lines.push(Line::out(format!(
+                "rookery gc: keeping '{}' (task '{}' lead)",
+                entry.name, id
+            )));
             continue;
         }
         let state = match jj::state(config, &entry.name, Some(&entry.description)) {
@@ -575,6 +594,17 @@ pub fn clean_apply(config: &Config, warnings: &mut Vec<String>) -> Result<Vec<Li
             )]);
         }
     };
+    // A done task keeps its lead seat until the person releases it, whatever
+    // marker a sweep or a worker left behind.
+    let lead_seats: HashMap<&str, &str> = tasks
+        .iter()
+        .filter(|task| task.status != task::ARCHIVED)
+        .filter_map(|task| {
+            task.orchestrator
+                .as_deref()
+                .map(|workspace| (workspace, task.id.as_str()))
+        })
+        .collect();
     let mut removed = 0;
     let mut kept = 0;
     let mut lines = Vec::new();
@@ -615,6 +645,13 @@ pub fn clean_apply(config: &Config, warnings: &mut Vec<String>) -> Result<Vec<Li
                 kept += 1;
                 continue;
             }
+        }
+        if let Some(id) = lead_seats.get(name.as_str()) {
+            lines.push(Line::out(format!(
+                "rookery clean: keeping '{name}' (task '{id}' lead)"
+            )));
+            kept += 1;
+            continue;
         }
         let state = match jj::state(config, &name, None) {
             Ok((state, _)) => state,

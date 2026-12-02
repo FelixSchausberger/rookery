@@ -305,10 +305,10 @@ impl Board {
 
     /// The task-first read model as one JSON document. The workspace-first
     /// `render_json` stays the `ls --json` contract.
-    pub fn render_tasks_json(&self) -> String {
-        let lanes = self.task_lanes();
+    pub fn render_tasks_json(&self, base: &Path) -> String {
+        let lanes = self.task_lanes_with_base(base);
         let doc = TasksDoc {
-            version: 1,
+            version: 2,
             lanes: lanes
                 .iter()
                 .map(|lane| TasksLane {
@@ -432,10 +432,14 @@ impl Board {
                         status: task.status.clone(),
                         role: None,
                         pr: task.pr.clone(),
+                        pr_state: task.pr_state.clone(),
                         report: task.report.clone(),
+                        orchestrator: task.orchestrator.clone(),
                         parent: task.parent.clone(),
                         workspaces,
                         children: Vec::new(),
+                        cleanup_eligible: None,
+                        cleanup_blockers: Vec::new(),
                     },
                 )
             })
@@ -484,10 +488,14 @@ impl Board {
                 status: OPEN.to_string(),
                 role: None,
                 pr: None,
+                pr_state: None,
                 report: None,
+                orchestrator: None,
                 parent: None,
                 workspaces: vec![workspace],
                 children: Vec::new(),
+                cleanup_eligible: None,
+                cleanup_blockers: Vec::new(),
             });
         }
         for view in &mut roots {
@@ -518,6 +526,17 @@ impl Board {
     /// The task-first board's seven lanes. A workspace with no visible task is
     /// stray work, not a task; every other root gets a lane from its subtree.
     pub fn task_lanes(&self) -> Vec<TaskLaneView> {
+        self.task_lanes_inner(None)
+    }
+
+    /// The task-first lanes with the cleanup gate filled in. The base is the
+    /// task store's, so a relative report fact resolves where the lead wrote
+    /// it; the board itself never guesses.
+    pub fn task_lanes_with_base(&self, base: &Path) -> Vec<TaskLaneView> {
+        self.task_lanes_inner(Some(base))
+    }
+
+    fn task_lanes_inner(&self, base: Option<&Path>) -> Vec<TaskLaneView> {
         let mut lanes: Vec<TaskLaneView> = TaskLane::ALL
             .iter()
             .map(|lane| TaskLaneView {
@@ -525,10 +544,15 @@ impl Board {
                 tasks: Vec::new(),
             })
             .collect();
-        for view in self.task_roots() {
+        for mut view in self.task_roots() {
             let lane = if view.id.is_none() {
                 TaskLane::Stray
             } else {
+                if let Some(base) = base {
+                    let (eligible, blockers) = cleanup_status(&view, base);
+                    view.cleanup_eligible = Some(eligible);
+                    view.cleanup_blockers = blockers;
+                }
                 derive_task_lane(&view)
             };
             lanes[lane.index()].tasks.push(view);
@@ -568,6 +592,68 @@ fn subtree_rows(view: &TaskView) -> Vec<WorkspaceRow> {
         rows.extend(subtree_rows(child));
     }
     rows
+}
+
+/// The cleanup gate for one root card. It is derived, never stored: the
+/// lifecycle is the lead's, the workspace states and process holds are jj's
+/// and the board's, and the PR and report facts are the ones the lead
+/// recorded. Every refusal names its reason so a person can act on it.
+fn cleanup_status(view: &TaskView, base: &Path) -> (bool, Vec<String>) {
+    let mut blockers = Vec::new();
+    if view.status != DONE {
+        blockers.push(format!("status {}", view.status));
+    }
+    let mut tasks = vec![view];
+    tasks.extend(view.children.iter());
+    for task in &tasks {
+        let id = task.id.as_deref().unwrap_or("workspace");
+        if task.pr.is_some() {
+            match task.pr_state.as_deref() {
+                Some("merged") | Some("closed") => {}
+                Some(state) => blockers.push(format!("pr {state} ({id})")),
+                None => blockers.push(format!("pr unknown ({id})")),
+            }
+        }
+        if let Some(report) = &task.report {
+            let path = Path::new(report);
+            let path = if path.is_absolute() {
+                path.to_path_buf()
+            } else {
+                base.join(path)
+            };
+            if !path.is_file() {
+                blockers.push(format!("report missing ({})", path.display()));
+            }
+        }
+    }
+    for child in &view.children {
+        if child.status != DONE {
+            blockers.push(format!(
+                "child {} {}",
+                child.id.as_deref().unwrap_or("workspace"),
+                child.status
+            ));
+        }
+    }
+    for row in subtree_rows(view) {
+        if let Some(wait) = &row.wait {
+            blockers.push(format!("wait {} ({})", row.workspace, wait.reason));
+        }
+        if row.hold == Hold::Live {
+            blockers.push(format!("live {}", row.workspace));
+        }
+        if !matches!(row.state, State::Empty | State::Merged) {
+            blockers.push(format!("{} {}", row.state.as_str(), row.workspace));
+        }
+    }
+    if derive_task_lane(view) == TaskLane::NeedsYou
+        && !blockers
+            .iter()
+            .any(|blocker| blocker.starts_with("wait ") || blocker.starts_with("conflict "))
+    {
+        blockers.push("needs_you".to_string());
+    }
+    (blockers.is_empty(), blockers)
 }
 
 fn append_section(out: &mut String, heading: &str, rows: &[String]) {
@@ -984,7 +1070,15 @@ struct TasksTask<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     pr: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pr_state: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     report: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    orchestrator: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cleanup_eligible: Option<bool>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    cleanup_blockers: Vec<&'a str>,
     workspaces: Vec<TasksWorkspace<'a>>,
     children: Vec<TasksTask<'a>>,
 }
@@ -1003,7 +1097,11 @@ fn tasks_task(view: &TaskView) -> TasksTask<'_> {
         title: &view.title,
         role: view.role.map(Role::as_str),
         pr: view.pr.as_deref(),
+        pr_state: view.pr_state.as_deref(),
         report: view.report.as_deref(),
+        orchestrator: view.orchestrator.as_deref(),
+        cleanup_eligible: view.cleanup_eligible,
+        cleanup_blockers: view.cleanup_blockers.iter().map(String::as_str).collect(),
         workspaces: view
             .workspaces
             .iter()
@@ -1134,12 +1232,22 @@ pub struct TaskView {
     /// The task's PR and report facts, copied from the store for the card. A
     /// standalone workspace row has none.
     pub pr: Option<String>,
+    pub pr_state: Option<String>,
     pub report: Option<String>,
+    /// The ungrouped workspace that leads the root task. Children and
+    /// standalone rows never carry one.
+    pub orchestrator: Option<String>,
     /// Set on a child card; a root has no parent (or a link the store dropped).
     pub parent: Option<String>,
     pub workspaces: Vec<WorkspaceRow>,
     /// One level of child task cards. Lanes are derived from the whole subtree.
     pub children: Vec<TaskView>,
+    /// The cleanup gate is derived per root card; children and standalone rows
+    /// leave it unset.
+    pub cleanup_eligible: Option<bool>,
+    /// Why the gate refuses, in stable prefixes such as `wait`, `live`,
+    /// `unpushed`, `pr` and `report missing`.
+    pub cleanup_blockers: Vec<String>,
 }
 
 /// The task's place in the one-level tree. Roots orchestrate; children work.
@@ -1284,10 +1392,14 @@ mod tests {
             status: status.to_string(),
             role: None,
             pr: None,
+            pr_state: None,
             report: None,
+            orchestrator: None,
             parent: None,
             workspaces,
             children,
+            cleanup_eligible: None,
+            cleanup_blockers: Vec::new(),
         }
     }
 
@@ -1561,8 +1673,8 @@ mod tests {
         assert!(text.contains("worker  The child"));
 
         let doc: serde_json::Value =
-            serde_json::from_str(board.render_tasks_json().trim()).unwrap();
-        assert_eq!(doc["version"], 1);
+            serde_json::from_str(board.render_tasks_json(Path::new(".")).trim()).unwrap();
+        assert_eq!(doc["version"], 2);
         let mut tasks = Vec::new();
         for lane in doc["lanes"].as_array().unwrap() {
             for task in lane["tasks"].as_array().unwrap() {
@@ -1577,6 +1689,145 @@ mod tests {
         assert_eq!(lead["pr"], "https://example.invalid/pr/2");
         assert_eq!(lead["children"][0]["role"], "worker");
         assert_eq!(lead["children"][0]["report"], "reports/child.md");
+    }
+
+    #[test]
+    fn cleanup_gate_accepts_a_done_merged_task() {
+        let view = task_view(Some("t"), "done", vec![row("a", State::Merged)], Vec::new());
+        assert_eq!(cleanup_status(&view, Path::new(".")), (true, Vec::new()));
+    }
+
+    #[test]
+    fn cleanup_gate_names_each_blocker() {
+        let (ok, blockers) = cleanup_status(
+            &task_view(Some("t"), "open", vec![row("a", State::Merged)], Vec::new()),
+            Path::new("."),
+        );
+        assert!(!ok);
+        assert!(blockers.iter().any(|blocker| blocker == "status open"));
+
+        let mut parked = row("a", State::Merged);
+        parked.wait = Some(WaitInfo {
+            reason: "review".to_string(),
+            ..WaitInfo::default()
+        });
+        let (ok, blockers) = cleanup_status(
+            &task_view(Some("t"), "done", vec![parked], Vec::new()),
+            Path::new("."),
+        );
+        assert!(!ok);
+        assert!(
+            blockers
+                .iter()
+                .any(|blocker| blocker.starts_with("wait a "))
+        );
+
+        let mut live = row("a", State::Merged);
+        live.hold = Hold::Live;
+        let (ok, blockers) = cleanup_status(
+            &task_view(Some("t"), "done", vec![live], Vec::new()),
+            Path::new("."),
+        );
+        assert!(!ok);
+        assert!(blockers.iter().any(|blocker| blocker == "live a"));
+
+        let (ok, blockers) = cleanup_status(
+            &task_view(
+                Some("t"),
+                "done",
+                vec![row("a", State::Unpushed)],
+                Vec::new(),
+            ),
+            Path::new("."),
+        );
+        assert!(!ok);
+        assert!(blockers.iter().any(|blocker| blocker == "unpushed a"));
+
+        let (ok, blockers) = cleanup_status(
+            &task_view(
+                Some("t"),
+                "done",
+                vec![row("a", State::Conflict)],
+                Vec::new(),
+            ),
+            Path::new("."),
+        );
+        assert!(!ok);
+        assert!(blockers.iter().any(|blocker| blocker == "conflict a"));
+
+        let mut child_ws = row("b", State::Merged);
+        child_ws.wait = Some(WaitInfo::default());
+        let child = task_view(Some("c"), "done", vec![child_ws], Vec::new());
+        let (ok, blockers) = cleanup_status(
+            &task_view(
+                Some("t"),
+                "done",
+                vec![row("a", State::Merged)],
+                vec![child],
+            ),
+            Path::new("."),
+        );
+        assert!(!ok);
+        assert!(
+            blockers
+                .iter()
+                .any(|blocker| blocker.starts_with("wait b "))
+        );
+
+        let open_child = task_view(Some("c"), "open", vec![row("b", State::Merged)], Vec::new());
+        let (ok, blockers) = cleanup_status(
+            &task_view(
+                Some("t"),
+                "done",
+                vec![row("a", State::Merged)],
+                vec![open_child],
+            ),
+            Path::new("."),
+        );
+        assert!(!ok);
+        assert!(blockers.iter().any(|blocker| blocker == "child c open"));
+
+        let mut pr = task_view(Some("t"), "done", vec![row("a", State::Merged)], Vec::new());
+        pr.pr = Some("https://example.invalid/pr/1".to_string());
+        let (ok, blockers) = cleanup_status(&pr, Path::new("."));
+        assert!(!ok);
+        assert!(
+            blockers
+                .iter()
+                .any(|blocker| blocker.starts_with("pr unknown"))
+        );
+        pr.pr_state = Some("open".to_string());
+        let (ok, blockers) = cleanup_status(&pr, Path::new("."));
+        assert!(!ok);
+        assert!(
+            blockers
+                .iter()
+                .any(|blocker| blocker.starts_with("pr open"))
+        );
+        pr.pr_state = Some("merged".to_string());
+        assert_eq!(cleanup_status(&pr, Path::new(".")), (true, Vec::new()));
+    }
+
+    #[test]
+    fn cleanup_gate_resolves_reports_against_the_base() {
+        let dir = tempfile::tempdir().unwrap();
+        let reports = dir.path().join("reports");
+        std::fs::create_dir_all(&reports).unwrap();
+        std::fs::write(reports.join("root.md"), "ok\n").unwrap();
+
+        let mut view = task_view(Some("t"), "done", vec![row("a", State::Merged)], Vec::new());
+        view.report = Some("reports/root.md".to_string());
+        assert_eq!(cleanup_status(&view, dir.path()), (true, Vec::new()));
+
+        view.report = Some("reports/missing.md".to_string());
+        let (ok, blockers) = cleanup_status(&view, dir.path());
+        assert!(!ok);
+        assert!(blockers.iter().any(|blocker| {
+            blocker.starts_with("report missing") && blocker.contains("missing.md")
+        }));
+
+        view.report = Some(reports.join("root.md").to_string_lossy().into_owned());
+        assert_eq!(cleanup_status(&view, dir.path()), (true, Vec::new()));
     }
 
     #[test]

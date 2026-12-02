@@ -403,7 +403,11 @@ pub fn title(config: &Config, text: &str, warnings: &mut Vec<String>) -> Result<
     jj::rename(&final_name)?;
     jj::describe(text)?;
     let store = Store::new(&config.base);
-    if store.ws_task(&task).is_some() && store.rename_ws(&task, &final_name).is_err() {
+    // A lead seat is outside `workspaces`, so the grouped lookup alone would
+    // miss the rename and leave the archive gate pointing at the old name.
+    if (store.ws_task(&task).is_some() || store.lead_task(&task).is_some())
+        && store.rename_ws(&task, &final_name).is_err()
+    {
         warnings.push("rookery: could not update the task store after the rename".to_string());
     }
     rename_tab(&final_name);
