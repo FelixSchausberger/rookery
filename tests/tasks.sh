@@ -399,4 +399,123 @@ if rookery task list 2>/dev/null; then fail "task list accepted a corrupt store"
 rookery ls --json >/dev/null || fail "the JSON board failed on a corrupt store"
 grep -qx 'garbage' "$ROOKERY_BASE/tasks.json" || fail "a read rewrote the corrupt store"
 
+# The corrupt-store probe above deliberately leaves garbage; the cleanup-gate
+# and lead-seat fixtures need a readable store.
+printf '{"version":2,"tasks":[]}\n' >"$ROOKERY_BASE/tasks.json"
+
+# --- facts and the cleanup gate -----------------------------------------
+rookery task add --id facts "Facts" >/dev/null
+rookery task fact facts --pr https://example.invalid/pr/3 --pr-state merged >/dev/null
+printf '%s\n' "$(rookery task list --json)" | jq -e 'select(.id == "facts" and .pr_state == "merged")' >/dev/null 2>&1 || fail "pr_state was not stored"
+if rookery task fact facts --pr-state bogus 2>/dev/null; then fail "an invalid PR state was accepted"; fi
+rookery task add --id bare-facts "Bare facts" >/dev/null
+if rookery task fact bare-facts --pr-state merged 2>/dev/null; then fail "a PR state without a PR was accepted"; fi
+rookery task fact facts --pr "" >/dev/null
+printf '%s\n' "$(rookery task list --json)" | jq -e 'select(.id == "facts" and (has("pr") | not) and (has("pr_state") | not))' >/dev/null 2>&1 || fail "clearing the PR left its state behind"
+rookery task archive facts >/dev/null
+rookery task archive bare-facts >/dev/null
+
+mkdir -p "$work/reports"
+printf 'ok\n' >"$work/reports/gate.md"
+jj workspace add "$ROOKERY_BASE/${ws_prefix}gate-ws" --name gate-ws -r main@origin -m "gate-ws: started from main@origin" >/dev/null 2>&1
+rookery task add --id gate "Gate" >/dev/null
+rookery task assign gate gate-ws >/dev/null
+rookery task fact gate --pr https://example.invalid/pr/9 --pr-state merged --report "$work/reports/gate.md" >/dev/null
+rookery task "done" gate >/dev/null
+gate=$(rookery ls --tasks --json | jq -c --arg id gate '[.. | objects | select(.id == $id)][0]')
+[ "$(printf '%s' "$gate" | jq -r '.cleanup_eligible')" = "true" ] || fail "a fully merged, reported task is not eligible: $gate"
+[ "$(printf '%s' "$gate" | jq -r '.cleanup_blockers | length')" -eq 0 ] || fail "an eligible task has blockers: $gate"
+
+# An open PR refuses the gate.
+rookery task fact gate --pr-state open >/dev/null
+gate=$(rookery ls --tasks --json | jq -c --arg id gate '[.. | objects | select(.id == $id)][0]')
+[ "$(printf '%s' "$gate" | jq -r '.cleanup_eligible')" = "false" ] || fail "an open PR stayed eligible: $gate"
+[ "$(printf '%s' "$gate" | jq -r '[.cleanup_blockers[] | select(startswith("pr open"))] | length')" -eq 1 ] || fail "the open PR blocker is missing: $gate"
+rookery task fact gate --pr-state merged >/dev/null
+
+# A missing report refuses the gate; restoring it clears the refusal.
+mv "$work/reports/gate.md" "$work/reports/gate.md.away"
+gate=$(rookery ls --tasks --json | jq -c --arg id gate '[.. | objects | select(.id == $id)][0]')
+[ "$(printf '%s' "$gate" | jq -r '[.cleanup_blockers[] | select(startswith("report missing"))] | length')" -eq 1 ] || fail "the missing report blocker is missing: $gate"
+mv "$work/reports/gate.md.away" "$work/reports/gate.md"
+
+# Unpushed work refuses the gate.
+jj workspace add "$ROOKERY_BASE/${ws_prefix}gate-work" --name gate-work -r main@origin -m "gate-work: started from main@origin" >/dev/null 2>&1
+(
+	cd "$ROOKERY_BASE/${ws_prefix}gate-work"
+	echo work >g.txt
+	jj describe -m "gate-work: work" >/dev/null 2>&1
+)
+rookery task add --id gate-work "Gate work" >/dev/null
+rookery task assign gate-work gate-work >/dev/null
+rookery task "done" gate-work >/dev/null
+gatework=$(rookery ls --tasks --json | jq -c --arg id gate-work '[.. | objects | select(.id == $id)][0]')
+[ "$(printf '%s' "$gatework" | jq -r '[.cleanup_blockers[] | select(startswith("unpushed"))] | length')" -eq 1 ] || fail "the unpushed blocker is missing: $gatework"
+
+# A parked worker refuses the gate.
+rookery wait gate-work "external review" >/dev/null
+gatework=$(rookery ls --tasks --json | jq -c --arg id gate-work '[.. | objects | select(.id == $id)][0]')
+[ "$(printf '%s' "$gatework" | jq -r '[.cleanup_blockers[] | select(startswith("wait "))] | length')" -eq 1 ] || fail "the wait blocker is missing: $gatework"
+rookery go gate-work >/dev/null
+
+# --- the lead seat -------------------------------------------------------
+jj workspace add "$ROOKERY_BASE/${ws_prefix}lead-seat" --name lead-seat -r main@origin -m "lead-seat: started from main@origin" >/dev/null 2>&1
+jj workspace add "$ROOKERY_BASE/${ws_prefix}lead-worker" --name lead-worker -r main@origin -m "lead-worker: started from main@origin" >/dev/null 2>&1
+rookery task add --id lead-gate "Lead gate" >/dev/null
+rookery task assign lead-gate lead-worker >/dev/null
+if rookery task lead lead-gate 2>/dev/null; then fail "task lead accepted the primary checkout"; fi
+if (cd "$ROOKERY_BASE/${ws_prefix}lead-worker" && rookery task lead lead-gate 2>/dev/null); then fail "task lead accepted a grouped workspace"; fi
+(
+	cd "$ROOKERY_BASE/${ws_prefix}lead-seat"
+	rookery task lead lead-gate >/dev/null
+)
+printf '%s\n' "$(rookery task list --json)" | jq -e 'select(.id == "lead-gate" and .orchestrator == "lead-seat")' >/dev/null 2>&1 || fail "the lead seat was not stored"
+if rookery task assign lead-gate lead-seat 2>/dev/null; then fail "task assign grouped the lead seat"; fi
+
+# A rename follows the lead link.
+jj workspace add "$ROOKERY_BASE/${ws_prefix}t-5678" --name t-5678 -r main@origin -m "t-5678: started from main@origin" >/dev/null 2>&1
+rookery task add --id rename-lead "Rename lead" >/dev/null
+(
+	cd "$ROOKERY_BASE/${ws_prefix}t-5678"
+	rookery task lead rename-lead >/dev/null
+	rookery title "Renamed lead" >/dev/null
+)
+printf '%s\n' "$(rookery task list --json)" | jq -e 'select(.id == "rename-lead" and .orchestrator == "renamed-lead")' >/dev/null 2>&1 || fail "the lead link did not follow the rename"
+rookery task "done" rename-lead >/dev/null
+rookery task release rename-lead >/dev/null
+rookery task archive rename-lead >/dev/null
+rookery rm --force renamed-lead >/dev/null
+
+# Done keeps the lead seat; clean and archive both respect it.
+rookery task "done" lead-gate >/dev/null
+[ -f "$ROOKERY_BASE/lead-worker.clean" ] || fail "task done did not mark the worker"
+[ ! -f "$ROOKERY_BASE/lead-seat.clean" ] || fail "task done marked the lead seat"
+out=$(rookery clean --apply)
+printf '%s' "$out" | grep -Fq "removed 'lead-worker'" || fail "clean --apply did not release the worker: $out"
+[ -d "$ROOKERY_BASE/${ws_prefix}lead-seat" ] || fail "clean --apply removed the lead seat"
+if rookery task archive lead-gate 2>/dev/null; then fail "archive accepted a task with a lead seat"; fi
+
+# A live lead seat refuses release until the person closes it.
+rookery clean lead-seat >/dev/null
+(
+	cd "$ROOKERY_BASE/${ws_prefix}lead-seat"
+	exec sleep 30
+) &
+sleeper=$!
+sleep 0.3
+if out=$(rookery task release lead-gate 2>&1); then fail "task release accepted a live lead seat"; fi
+printf '%s' "$out" | grep -Fq "still active" || fail "task release did not report the live seat: $out"
+kill "$sleeper" 2>/dev/null || true
+wait "$sleeper" 2>/dev/null || true
+
+out=$(rookery clean --apply)
+printf '%s' "$out" | grep -Fq "keeping 'lead-seat' (task 'lead-gate' lead)" || fail "clean --apply ignored the lead seat: $out"
+[ -d "$ROOKERY_BASE/${ws_prefix}lead-seat" ] || fail "clean --apply removed a marked lead seat"
+
+rookery task release lead-gate >/dev/null
+rookery task archive lead-gate >/dev/null
+printf '%s\n' "$(rookery task list --json)" | jq -e 'select(.id == "lead-gate" and .status == "archived")' >/dev/null 2>&1 || fail "the released task did not archive"
+out=$(rookery clean --apply)
+printf '%s' "$out" | grep -Fq "removed 'lead-seat'" || fail "clean --apply kept the released lead seat: $out"
+
 printf 'Rookery task fixture: ok\n'

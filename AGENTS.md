@@ -60,6 +60,16 @@ do not introduce it beyond the `SeatBackend` and `SessionProvider` traits.
   `task done` must refuse a caller inside a grouped workspace; only the lead
   finishes a task. Keep the marker-then-status write order so a crash leaves an
   open task that a retry can finish.
+- A root task may record one ungrouped lead seat (`task lead`, `task release`).
+  The seat is outside `workspaces`: `task done` does not mark it, `gc` and
+  `clean --apply` keep it while the task is not archived, and `task archive`
+  refuses until the seat is released. A removed workspace clears its link, and
+  a rename follows it. Never archive a task with a live lead seat.
+- The cleanup gate is derived in `core`, never stored. It is true only for a
+  done task whose subtree has no wait, live process, unpushed, in-flight, or
+  conflicted workspace, whose recorded PRs are merged or closed, whose recorded
+  reports exist, and whose children are done. Do not add a second approval
+  flag: the existing `task done` caller check is the human approval.
 - The package wraps jj, rip, direnv and the other runtime inputs on PATH.
   Consumers that follow their own nixpkgs get that nixpkgs's jj; do not assume
   the version in this flake is the one at runtime.

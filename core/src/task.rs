@@ -40,6 +40,16 @@ pub struct Task {
     /// base. The orchestrator writes it once the worker report is collected.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub report: Option<String>,
+    /// The last known state of the task's pull request: open, merged, closed
+    /// or unknown. The lead records it; the cleanup gate trusts the fact and
+    /// never queries the forge.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pr_state: Option<String>,
+    /// The ungrouped workspace that leads this root task. The lead's own
+    /// workspace is deliberately outside `workspaces`, so gc and the cleanup
+    /// sweep consult this link to keep it until the lead releases it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub orchestrator: Option<String>,
     pub created: i64,
     pub updated: i64,
 }
@@ -188,6 +198,15 @@ impl Store {
         })
     }
 
+    /// The root task this workspace leads, if any. The lead seat is outside
+    /// `workspaces`, so removal and gc need this separate lookup.
+    pub fn lead_task(&self, workspace: &str) -> Option<String> {
+        self.read_tolerant()
+            .tasks
+            .into_iter()
+            .find_map(|task| (task.orchestrator.as_deref() == Some(workspace)).then_some(task.id))
+    }
+
     pub fn ws_map(&self) -> HashMap<String, String> {
         let mut map = HashMap::new();
         for task in self.read_tolerant().tasks {
@@ -214,6 +233,8 @@ impl Store {
                 notes: notes.to_string(),
                 pr: None,
                 report: None,
+                pr_state: None,
+                orchestrator: None,
                 created: now,
                 updated: now,
             });
@@ -250,6 +271,16 @@ impl Store {
                     target.status
                 )));
             }
+            if let Some(lead) = store
+                .tasks
+                .iter()
+                .find(|task| task.orchestrator.as_deref() == Some(workspace))
+            {
+                return Err(Error::refused(format!(
+                    "rookery: workspace {workspace} is the lead seat of task {}; release it first",
+                    lead.id
+                )));
+            }
             let owner = store
                 .tasks
                 .iter()
@@ -281,6 +312,10 @@ impl Store {
         self.mutate(|store| {
             let now = now_secs();
             for task in &mut store.tasks {
+                if task.orchestrator.as_deref() == Some(old) {
+                    task.orchestrator = Some(new.to_string());
+                    task.updated = now;
+                }
                 if task.workspaces.iter().any(|entry| entry == old) {
                     task.workspaces.retain(|entry| entry != old && entry != new);
                     task.workspaces.push(new.to_string());
@@ -291,10 +326,16 @@ impl Store {
         })
     }
 
+    /// Drop a workspace from the store. Both the grouped list and the lead
+    /// link follow it, so a removed workspace never keeps a stale hold.
     pub fn drop_ws(&self, workspace: &str) -> Result<()> {
         self.mutate(|store| {
             let now = now_secs();
             for task in &mut store.tasks {
+                if task.orchestrator.as_deref() == Some(workspace) {
+                    task.orchestrator = None;
+                    task.updated = now;
+                }
                 if task.workspaces.iter().any(|entry| entry == workspace) {
                     task.workspaces.retain(|entry| entry != workspace);
                     task.updated = now;
@@ -341,23 +382,85 @@ impl Store {
     /// Set the facts the board shows. `None` leaves a fact unchanged; an empty
     /// string clears it. The lifecycle and the notes are untouched, so a
     /// finished task can still collect its report before it is archived.
-    pub fn set_facts(&self, id: &str, pr: Option<&str>, report: Option<&str>) -> Result<()> {
+    pub fn set_facts(
+        &self,
+        id: &str,
+        pr: Option<&str>,
+        report: Option<&str>,
+        pr_state: Option<&str>,
+    ) -> Result<()> {
         self.mutate(|store| {
             let Some(target) = store.tasks.iter_mut().find(|task| task.id == id) else {
                 return Err(Error::refused(format!("rookery: no task named {id}")));
             };
             if let Some(pr) = pr {
                 target.pr = (!pr.is_empty()).then(|| pr.to_string());
+                // A cleared PR cannot keep a state: the state describes that
+                // PR, and the cleanup gate would otherwise see a ghost.
+                if pr.is_empty() {
+                    target.pr_state = None;
+                }
             }
             if let Some(report) = report {
                 target.report = (!report.is_empty()).then(|| report.to_string());
+            }
+            if let Some(state) = pr_state {
+                target.pr_state = (!state.is_empty()).then(|| state.to_string());
+            }
+            if target.pr_state.is_some() && target.pr.is_none() {
+                return Err(Error::invalid(format!(
+                    "rookery: task {id} has a PR state without a PR; record --pr first"
+                )));
             }
             target.updated = now_secs();
             Ok(())
         })
     }
 
-    /// Drop both facts. The board stops showing them; nothing else changes.
+    /// Point a root task at the ungrouped workspace that leads it. The caller
+    /// owns the jj checks; the store refuses only structural mistakes. Clearing
+    /// is allowed on an archived task so a hand-edited link can be repaired.
+    pub fn set_orchestrator(&self, id: &str, workspace: Option<&str>) -> Result<()> {
+        self.mutate(|store| {
+            let Some(index) = store.tasks.iter().position(|task| task.id == id) else {
+                return Err(Error::refused(format!("rookery: no task named {id}")));
+            };
+            if store.tasks[index].parent.is_some() {
+                return Err(Error::refused(format!(
+                    "rookery: task {id} is a child; only a root task has a lead seat"
+                )));
+            }
+            if let Some(workspace) = workspace {
+                if store.tasks[index].status == ARCHIVED {
+                    return Err(Error::refused(format!("rookery: task {id} is archived")));
+                }
+                if let Some(owner) = store
+                    .tasks
+                    .iter()
+                    .find(|task| task.workspaces.iter().any(|entry| entry == workspace))
+                {
+                    return Err(Error::refused(format!(
+                        "rookery: workspace {workspace} is grouped under task {}; the lead seat must be ungrouped",
+                        owner.id
+                    )));
+                }
+                if let Some(other) = store.tasks.iter().find(|task| {
+                    task.id != id && task.orchestrator.as_deref() == Some(workspace)
+                }) {
+                    return Err(Error::refused(format!(
+                        "rookery: workspace {workspace} already leads task {}",
+                        other.id
+                    )));
+                }
+            }
+            store.tasks[index].orchestrator = workspace.map(str::to_string);
+            store.tasks[index].updated = now_secs();
+            Ok(())
+        })
+    }
+
+    /// Drop every recorded fact. The board stops showing them; nothing else
+    /// changes.
     pub fn clear_facts(&self, id: &str) -> Result<()> {
         self.mutate(|store| {
             let Some(target) = store.tasks.iter_mut().find(|task| task.id == id) else {
@@ -365,6 +468,7 @@ impl Store {
             };
             target.pr = None;
             target.report = None;
+            target.pr_state = None;
             target.updated = now_secs();
             Ok(())
         })
@@ -379,6 +483,12 @@ impl Store {
                 return Ok(false);
             };
             if store.tasks[index].status != DONE || !store.tasks[index].workspaces.is_empty() {
+                return Ok(false);
+            }
+            // A live lead seat is the person's review record; only an explicit
+            // release removes it, so the last worker leaving cannot archive
+            // the task out from under an open conversation.
+            if store.tasks[index].orchestrator.is_some() {
                 return Ok(false);
             }
             if store
@@ -409,6 +519,11 @@ impl Store {
             {
                 return Err(Error::refused(format!(
                     "rookery: task {id} still has open child tasks; archive them first"
+                )));
+            }
+            if let Some(lead) = &target.orchestrator {
+                return Err(Error::refused(format!(
+                    "rookery: task {id} still has its lead seat '{lead}'; run 'rookery task release {id}' after closing the lead conversation"
                 )));
             }
             if !target.workspaces.is_empty() {
@@ -583,22 +698,93 @@ mod tests {
                 "t",
                 Some("https://example.invalid/pr/1"),
                 Some("reports/t.md"),
+                Some("merged"),
             )
             .unwrap();
         let task = store.task("t").unwrap().unwrap();
         assert_eq!(task.pr.as_deref(), Some("https://example.invalid/pr/1"));
         assert_eq!(task.report.as_deref(), Some("reports/t.md"));
+        assert_eq!(task.pr_state.as_deref(), Some("merged"));
 
-        store.set_facts("t", Some(""), None).unwrap();
+        // A state update keeps the recorded PR; a state with no PR is refused.
+        assert!(
+            store
+                .set_facts(
+                    "t",
+                    Some("https://example.invalid/pr/2"),
+                    None,
+                    Some("open")
+                )
+                .is_ok()
+        );
+        let task = store.task("t").unwrap().unwrap();
+        assert_eq!(task.pr_state.as_deref(), Some("open"));
+        store.add("bare", "Bare", "", None).unwrap();
+        assert!(store.set_facts("bare", None, None, Some("merged")).is_err());
+        assert!(
+            store
+                .set_facts("t", Some(""), None, Some("merged"))
+                .is_err()
+        );
+
+        // A clear refuses to leave a state behind.
+        store.set_facts("t", Some(""), None, None).unwrap();
         let task = store.task("t").unwrap().unwrap();
         assert_eq!(task.pr, None);
+        assert_eq!(task.pr_state, None);
         assert_eq!(task.report.as_deref(), Some("reports/t.md"));
 
         store.clear_facts("t").unwrap();
         let task = store.task("t").unwrap().unwrap();
         assert_eq!(task.pr, None);
         assert_eq!(task.report, None);
-        assert!(store.set_facts("missing", Some("x"), None).is_err());
+        assert_eq!(task.pr_state, None);
+        assert!(store.set_facts("missing", Some("x"), None, None).is_err());
+    }
+
+    #[test]
+    fn lead_seat_is_root_only_ungrouped_and_archive_gated() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path());
+        store.add("lead", "Lead", "", None).unwrap();
+        store.add("child", "Child", "", Some("lead")).unwrap();
+        store.assign("lead", "worker", false).unwrap();
+
+        assert!(store.set_orchestrator("child", Some("seat")).is_err());
+        assert!(store.set_orchestrator("lead", Some("worker")).is_err());
+        assert!(store.set_orchestrator("missing", Some("seat")).is_err());
+
+        store.set_orchestrator("lead", Some("seat")).unwrap();
+        assert_eq!(
+            store.task("lead").unwrap().unwrap().orchestrator.as_deref(),
+            Some("seat")
+        );
+        assert!(store.assign("child", "seat", false).is_err());
+
+        store.set_status("lead", DONE).unwrap();
+        store.drop_ws("worker").unwrap();
+        assert!(!store.archive_if_empty_done("lead").unwrap());
+        assert!(store.archive("lead").is_err());
+
+        store.archive("child").unwrap();
+        store.set_orchestrator("lead", None).unwrap();
+        assert!(store.archive_if_empty_done("lead").unwrap());
+        assert_eq!(store.status("lead").unwrap().as_deref(), Some(ARCHIVED));
+    }
+
+    #[test]
+    fn rename_and_removal_follow_the_lead_seat() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path());
+        store.add("lead", "Lead", "", None).unwrap();
+        store.set_orchestrator("lead", Some("t-1234")).unwrap();
+        store.rename_ws("t-1234", "claimed").unwrap();
+        assert_eq!(
+            store.task("lead").unwrap().unwrap().orchestrator.as_deref(),
+            Some("claimed")
+        );
+        store.drop_ws("claimed").unwrap();
+        assert_eq!(store.task("lead").unwrap().unwrap().orchestrator, None);
     }
 
     #[test]

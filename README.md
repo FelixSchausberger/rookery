@@ -62,33 +62,35 @@ and `cargo build --release -p rookery-tui`. The v0.4.0 shell remains as
 
 ## Commands
 
-| command                                                              | effect                                                                                     |
-| -------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
-| `rookery <task> [-- <opencode args>]`                                | create a workspace and start OpenCode there                                                |
-| `rookery herdr [--json] [--no-focus] [--wait] [--task ID] [<task>]`  | create a workspace in a new herdr tab and start OpenCode                                   |
-| `rookery tab <task>`                                                 | create a workspace in a new zellij tab                                                     |
-| `rookery seat [--json]`                                              | print the calling agent's herdr workspace, tab, and pane                                   |
-| `rookery title <text...>`                                            | claim the current seat: describe, rename the workspace and tab                             |
-| `rookery ls [--counts\|--board\|--json] [--refresh]`                 | classify every workspace                                                                   |
-| `rookery ls --tasks [--json] [--refresh]`                            | the task-first lanes over the task tree, with roles and facts                              |
-| `rookery task add [--id ID] [--parent ID] [--notes TEXT] <title...>` | create a backlog task or a child of an existing task                                       |
-| `rookery task parent [--clear] <child> [<parent>]`                   | set or clear a task's parent                                                               |
-| `rookery task assign [--move] <task> <workspace>`                    | group an existing workspace under a task                                                   |
-| `rookery task list [--json]`                                         | list tasks and their workspaces                                                            |
-| `rookery task done [--recursive] <task>`                             | lead-only: mark the workspaces, or a whole subtree, for cleanup                            |
-| `rookery task note <task> <text...>`                                 | append a decision or follow-up to the task's notes                                         |
-| `rookery task fact <task> [--pr URL] [--report PATH] [--clear]`      | record or clear the PR and report the board shows                                          |
-| `rookery task archive <task>`                                        | archive a task whose workspaces are gone                                                   |
-| `rookery clean [--current\|<workspace>]`                             | mark a workspace for the cleanup sweep                                                     |
-| `rookery clean --unmark [--current\|<workspace>]`                    | clear the cleanup mark                                                                     |
-| `rookery clean --apply`                                              | remove marked workspaces that are safe to remove                                           |
-| `rookery open <workspace\|task>`                                     | focus a workspace's seat, starting one in a new tab when none runs                         |
-| `rookery wait <task> [reason...]`                                    | park a workspace; gc keeps it until `rookery go`                                           |
-| `rookery go <task>`                                                  | release a parked workspace                                                                 |
-| `rookery done [--force] <task>`                                      | remove a finished workspace                                                                |
-| `rookery rm [--force] <task>`                                        | remove a workspace                                                                         |
-| `rookery gc`                                                         | reclaim empty and merged workspaces idle past the age gate                                 |
-| `rookery reap [--dry-run] [--roots]`                                 | prune child subagent transcripts; archive or `--roots`-delete dead top-level conversations |
+| command                                                                            | effect                                                                                     |
+| ---------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| `rookery <task> [-- <opencode args>]`                                              | create a workspace and start OpenCode there                                                |
+| `rookery herdr [--json] [--no-focus] [--wait] [--task ID] [<task>]`                | create a workspace in a new herdr tab and start OpenCode                                   |
+| `rookery tab <task>`                                                               | create a workspace in a new zellij tab                                                     |
+| `rookery seat [--json]`                                                            | print the calling agent's herdr workspace, tab, and pane                                   |
+| `rookery title <text...>`                                                          | claim the current seat: describe, rename the workspace and tab                             |
+| `rookery ls [--counts\|--board\|--json] [--refresh]`                               | classify every workspace                                                                   |
+| `rookery ls --tasks [--json] [--refresh]`                                          | the task-first lanes over the task tree, with roles and facts                              |
+| `rookery task add [--id ID] [--parent ID] [--notes TEXT] <title...>`               | create a backlog task or a child of an existing task                                       |
+| `rookery task parent [--clear] <child> [<parent>]`                                 | set or clear a task's parent                                                               |
+| `rookery task assign [--move] <task> <workspace>`                                  | group an existing workspace under a task                                                   |
+| `rookery task list [--json]`                                                       | list tasks and their workspaces                                                            |
+| `rookery task lead <task> [workspace]`                                             | record the ungrouped workspace that leads a root task                                      |
+| `rookery task release <task>`                                                      | release the lead seat after its conversation is closed                                     |
+| `rookery task done [--recursive] <task>`                                           | lead-only: mark the workspaces, or a whole subtree, for cleanup                            |
+| `rookery task note <task> <text...>`                                               | append a decision or follow-up to the task's notes                                         |
+| `rookery task fact <task> [--pr URL] [--pr-state STATE] [--report PATH] [--clear]` | record or clear the PR, its state, and the report the board shows                          |
+| `rookery task archive <task>`                                                      | archive a done task whose workspaces and lead seat are released                            |
+| `rookery clean [--current\|<workspace>]`                                           | mark a workspace for the cleanup sweep                                                     |
+| `rookery clean --unmark [--current\|<workspace>]`                                  | clear the cleanup mark                                                                     |
+| `rookery clean --apply`                                                            | remove marked workspaces that are safe to remove                                           |
+| `rookery open <workspace\|task>`                                                   | focus a workspace's seat, starting one in a new tab when none runs                         |
+| `rookery wait <task> [reason...]`                                                  | park a workspace; gc keeps it until `rookery go`                                           |
+| `rookery go <task>`                                                                | release a parked workspace                                                                 |
+| `rookery done [--force] <task>`                                                    | remove a finished workspace                                                                |
+| `rookery rm [--force] <task>`                                                      | remove a workspace                                                                         |
+| `rookery gc`                                                                       | reclaim empty and merged workspaces idle past the age gate                                 |
+| `rookery reap [--dry-run] [--roots]`                                               | prune child subagent transcripts; archive or `--roots`-delete dead top-level conversations |
 
 `rookery help` prints the usage and never creates a workspace; without it the
 external-subcommand fallback would treat `help` as a task name.
@@ -143,11 +145,28 @@ before creating links.
 
 The tree is also the role model: a root task is the orchestrator, a child is a
 worker, and the board labels each card from the link rather than storing a
-role. `task fact <task> --pr URL --report PATH` records the two optional facts
-the board shows; `--clear` drops both. They are not part of the lifecycle and a
+role. A root task also records its lead seat with `rookery task lead <task>`
+(the calling workspace by default). The seat is deliberately ungrouped, so
+`task done` still refuses a worker and the seat is not marked for cleanup; `gc`
+and `clean --apply` keep it until `rookery task release <task>`, and `task
+archive` refuses while the link exists. A rename follows the link.
+
+`task fact <task> --pr URL --pr-state open|merged|closed|unknown --report PATH`
+records the three optional facts the board shows; `--clear` drops all of them,
+and clearing `--pr` clears its state. They are not part of the lifecycle and a
 store without them reads the same. `ls --tasks` renders the task-first lanes
 over the tree, and `ls --tasks --json` is the task-first read model; the
-workspace-first `ls --json` keeps its contract.
+workspace-first `ls --json` keeps its contract. The task-first document is
+version 2: a card gains `pr_state` and `orchestrator`, and each root gains
+`cleanup_eligible` and `cleanup_blockers`.
+
+The cleanup gate is derived, never stored. A root is eligible when its status is
+`done`, no workspace in the subtree is parked, live, unpushed, in flight, or
+conflicted, every recorded PR is `merged` or `closed`, every recorded report
+path exists, and every child task is `done`. The blockers name the refusal, so
+the board and a person can see what is left. The lead seat is reported
+separately: it never makes the workers ineligible, and `clean --apply` keeps it
+until release.
 
 The task-first lanes are derived per root task, never stored:
 
@@ -174,13 +193,18 @@ grouped workspace out of `gc` and out of `clean --apply`, so a worker that
 finishes early cannot lose its workspace before the lead has integrated the
 result. `done` is the lead's decision: `task done` marks every grouped
 workspace and releases the hold, and `clean --apply` may then remove the ones
-that are empty or merged. `archived` is hidden from the board. A done task
-whose last workspace is removed archives itself, and an open task stays visible
-with zero workspaces as a backlog item.
+that are empty or merged. The lead seat is not marked: it stays until
+`task release`, and only then can the task archive. `archived` is hidden from
+the board. A done task whose last workspace is removed archives itself unless a
+lead seat is still linked; an open task stays visible with zero workspaces as a
+backlog item. A root with a lead seat but no workers can be finished with
+`task done`, then released and archived.
 
 `task done` refuses to run from a workspace grouped under the task: a worker
 cannot finish its own task. Run it from the lead's ungrouped workspace or from
-the primary checkout. An open task that has not been touched for
+the primary checkout. The lead records that seat with `task lead <task>` from
+the workspace itself, or names it explicitly. An open task that has not been
+touched for
 `ROOKERY_TASK_STALE_DAYS` (default 14) surfaces in `gc` output once, so a lead
 that disappeared cannot hold workspaces silently; `task note` resets the
 clock. Workspaces with unpushed, in-flight, or conflicted work
@@ -195,8 +219,9 @@ task's durable notes; that is where a lead records a deferred follow-up instead
 of leaving a workspace behind.
 
 A conversation is an open OpenCode tab in a workspace; `Task.workspaces` is the
-set of conversations a task owns. The board shows one row per workspace and is
-the control surface for those seats, not a second agent runtime.
+set of conversations a task owns, and `Task.orchestrator` is the lead seat
+outside that set. The board shows one row per workspace and is the control
+surface for those seats, not a second agent runtime.
 
 `rookery clean` writes a `<workspace>.clean` marker beside the wait marker. The
 mark is a person's request, not a stored state: a task's lane is always derived
@@ -204,7 +229,8 @@ from its workspaces. `rookery clean --apply` removes a marked workspace only
 when it classifies as `empty` or `merged`, no process is rooted in its
 directory, and it holds no unpushed, in-flight, or conflicted work. The mark is
 consent for the session-age hold that `gc` otherwise applies, but never consent
-to close an open task. Every removal path clears both markers.
+to close an open task or a linked lead seat. Every removal path clears both
+markers and any lead link that named the workspace.
 
 `rookery open` focuses an existing seat through the CLI: a workspace name
 resolves directly, and a task id resolves to a live grouped workspace or the
