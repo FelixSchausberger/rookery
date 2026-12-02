@@ -616,4 +616,35 @@ wait "$sleeper" 2>/dev/null || true
 if out=$(REX_BIN=/nonexistent rookery rex --task rex-task --json 2>&1); then fail "rex accepted a missing binary"; fi
 printf '%s' "$out" | grep -Fq "rex binary not found" || fail "rex did not report the missing binary: $out"
 
+# --- audit ---------------------------------------------------------------
+jj workspace add "$ROOKERY_BASE/${ws_prefix}audit-stray" --name audit-stray -r main@origin -m "audit-stray: started from main@origin" >/dev/null 2>&1
+(
+	cd "$ROOKERY_BASE/${ws_prefix}audit-stray"
+	echo work >a.txt
+	jj describe -m "audit-stray: work" >/dev/null 2>&1
+)
+rookery task add --id audit-silent "Audit silent" >/dev/null
+tmp=$(mktemp)
+jq '.tasks |= map(if .id == "audit-silent" then .updated = 1 else . end)' "$ROOKERY_BASE/tasks.json" >"$tmp"
+mv "$tmp" "$ROOKERY_BASE/tasks.json"
+
+before=$(sha256sum "$ROOKERY_BASE/tasks.json")
+report=$(rookery audit --json)
+after=$(sha256sum "$ROOKERY_BASE/tasks.json")
+[ "$before" = "$after" ] || fail "audit wrote the task store"
+printf '%s' "$report" | jq -e --arg w audit-stray '.stray | any(.workspace == $w and .reason == "unpushed")' >/dev/null 2>&1 || fail "audit missed the stray workspace: $report"
+printf '%s' "$report" | jq -e '.silent | any(.task == "audit-silent")' >/dev/null 2>&1 || fail "audit missed the silent task: $report"
+printf '%s' "$report" | jq -e '.counts.stray >= 1 and .counts.silent >= 1' >/dev/null 2>&1 || fail "audit counts are wrong: $report"
+
+exceptions=$(rookery ls --tasks --json | jq -c '.exceptions')
+printf '%s' "$exceptions" | jq -e '.stray >= 1 and .silent >= 1' >/dev/null 2>&1 || fail "task-first exceptions are wrong: $exceptions"
+
+rookery wait audit-stray "external review" >/dev/null
+report=$(rookery audit --json)
+printf '%s' "$report" | jq -e '.blocked | any(.workspace == "audit-stray" and (.reason | startswith("parked")))' >/dev/null 2>&1 || fail "audit missed the parked workspace: $report"
+rookery go audit-stray >/dev/null
+
+rookery audit | grep -Fq "STRAY" || fail "audit text is missing the stray header"
+rookery audit | grep -Fq "SILENT" || fail "audit text is missing the silent header"
+
 printf 'Rookery task fixture: ok\n'

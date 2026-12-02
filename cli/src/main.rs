@@ -1,4 +1,5 @@
 use clap::{Parser, Subcommand};
+use rookery_core::audit::{self, Thresholds};
 use rookery_core::board::Board;
 use rookery_core::config::Config;
 use rookery_core::error::{Error, Result};
@@ -23,6 +24,7 @@ Usage:
   rookery title <text...>
   rookery ls [--counts|--board|--json] [--refresh]
   rookery ls --tasks [--json] [--refresh]  task-first lanes with roles and facts
+  rookery audit [--json]                   derived stray/blocked/silent/stale exceptions
   rookery task add [--id ID] [--parent ID] [--notes TEXT] <title...>
   rookery task parent [--clear] <child> [<parent>]
   rookery task assign [--move] <task> <workspace>
@@ -46,7 +48,8 @@ Usage:
 Environment: ROOKERY_BASE, ROOKERY_WS_PREFIX, ROOKERY_TRUNK, ROOKERY_V2,
 ROOKERY_GC_AGE, ROOKERY_GC_EMPTY_AGE, ROOKERY_GC_SESSION_AGE,
 ROOKERY_REAP_CHILD_AGE, ROOKERY_WAIT_STALE_DAYS, ROOKERY_TASK_STALE_DAYS,
-ROOKERY_LIVE_EXCLUDE, ROOKERY_BOARD_JOBS, ROOKERY_NO_MAINT, ROOKERY_TASK_ASSIGN,
+ROOKERY_STRAY_DAYS, ROOKERY_LIVE_EXCLUDE, ROOKERY_BOARD_JOBS, ROOKERY_NO_MAINT,
+ROOKERY_TASK_ASSIGN,
 ROOKERY_SESSION_ARCHIVE, ROOKERY_AGENT_BIN, REX_BIN, ROOKERY_REX_SEAT_DIR,
 ROOKERY_HOOK_{PRE,POST}_{CREATE,DELETE}.
 The OCWS_* names are read when the ROOKERY_* name is unset.
@@ -144,6 +147,11 @@ enum Cmd {
         json: bool,
         #[arg(long)]
         refresh: bool,
+    },
+    /// Derive the stray, blocked, silent and stale exceptions without writing.
+    Audit {
+        #[arg(long)]
+        json: bool,
     },
     /// Group workspaces under a stable task id.
     Task {
@@ -385,7 +393,10 @@ fn run(cli: Cli) -> Result<()> {
                 }
                 let board = Board::load(&config, refresh, true)?;
                 if json {
-                    print!("{}", board.render_tasks_json(&config.base));
+                    print!(
+                        "{}",
+                        board.render_tasks_json(&config.base, &Thresholds::from_config(&config))
+                    );
                 } else {
                     print!("{}", board.render_tasks());
                 }
@@ -424,6 +435,17 @@ fn run(cli: Cli) -> Result<()> {
                     "{}",
                     board.render_table(&config.trunk, config.wait_stale_days)
                 ),
+            }
+            Ok(())
+        }
+        Cmd::Audit { json } => {
+            let board = Board::load(&config, true, true)?;
+            let thresholds = Thresholds::from_config(&config);
+            let report = audit::audit(&board, now_secs(), &thresholds);
+            if json {
+                print_json(&report)?;
+            } else {
+                print!("{}", audit::render_text(&report));
             }
             Ok(())
         }
