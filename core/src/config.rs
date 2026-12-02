@@ -1,5 +1,5 @@
 use crate::error::{Error, Result};
-use crate::util::{home, is_writable, xdg_cache, xdg_config, xdg_data};
+use crate::util::{home, is_writable, xdg_cache, xdg_config, xdg_data, xdg_state};
 use regex::Regex;
 use std::env;
 use std::path::{Path, PathBuf};
@@ -75,6 +75,12 @@ pub struct Config {
     /// `jj config path` on each refresh.
     pub repo_id: Arc<OnceLock<String>>,
     pub herdr_bin: String,
+    /// The Rex CLI the Rex launcher drives. The fleet's Rookery wrapper names
+    /// the package path when the agent tool shell PATH does not.
+    pub rex_bin: String,
+    /// The rex-seat claim directory the TUI plugin writes and the rexume
+    /// wrapper reads, so the launcher can map a session to its live pane.
+    pub rex_seat_dir: PathBuf,
     /// The CLI the herdr pane re-enters to create a seat. The CLI itself uses
     /// its own executable; the TUI wrapper points this at the configured CLI.
     pub rookery_bin: PathBuf,
@@ -122,6 +128,10 @@ impl Config {
             cache_dir: xdg_cache("rookery"),
             repo_id: Arc::new(OnceLock::new()),
             herdr_bin: env_nonempty("HERDR_BIN_PATH").unwrap_or_else(|| "herdr".to_string()),
+            rex_bin: env_nonempty("REX_BIN").unwrap_or_else(|| "rex".to_string()),
+            rex_seat_dir: env_nonempty("ROOKERY_REX_SEAT_DIR")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| xdg_state("opencode").join("rex-seat")),
             rookery_bin: env_nonempty("ROOKERY_BIN")
                 .map(PathBuf::from)
                 .or_else(|| std::env::current_exe().ok())

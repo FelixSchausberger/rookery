@@ -518,4 +518,102 @@ printf '%s\n' "$(rookery task list --json)" | jq -e 'select(.id == "lead-gate" a
 out=$(rookery clean --apply)
 printf '%s' "$out" | grep -Fq "removed 'lead-seat'" || fail "clean --apply kept the released lead seat: $out"
 
+# --- the Rex launcher ----------------------------------------------------
+bash_bin="$(command -v bash)"
+cat >"$work/bin/rex" <<EOF
+#!$bash_bin
+set -euo pipefail
+log="\${FAKE_REX_LOG:-$work/rex.log}"
+printf '%s\n' "\$*" >>"\$log"
+if [ "\${1:-}" = "--autostart=false" ]; then shift; fi
+case "\${1:-}" in
+  session)
+    [ "\${2:-}" = "ls" ] || exit 2
+    if [ -n "\${FAKE_REX_SESSIONS:-}" ]; then
+      sessions="\$FAKE_REX_SESSIONS"
+    else
+      sessions='[{"session_id":"session:test","label":"test"}]'
+    fi
+    printf '{"sessions":%s}\n' "\$sessions"
+    ;;
+  window)
+    [ "\${2:-}" = "new" ] || exit 2
+    label="\${3:-}"
+    printf '{"session_id":"session:test","window_id":"window:%s","block_ids":["block:%s"]}\n' "\$label" "\$label"
+    if [ -z "\${FAKE_REX_NO_CLAIM:-}" ] && [ -n "\${ROOKERY_REX_SEAT_DIR:-}" ]; then
+      mkdir -p "\$ROOKERY_REX_SEAT_DIR"
+      printf 'block:%s\n' "\$label" >"\$ROOKERY_REX_SEAT_DIR/ses_rex_test.\${FAKE_REX_CLAIM_PID:-0}"
+    fi
+    ;;
+  *) exit 2 ;;
+esac
+EOF
+chmod +x "$work/bin/rex"
+
+mkdir -p "$work/rex-seat"
+export ROOKERY_REX_SEAT_DIR="$work/rex-seat"
+export REX_BIN="$work/bin/rex"
+export FAKE_REX_LOG="$work/rex.log"
+export FAKE_REX_CLAIM_PID=$$
+: >"$FAKE_REX_LOG"
+unset REX_BLOCK OPENCODE_SESSION_ID
+
+rookery task add --id rex-task "Rex task" >/dev/null
+seat=$(rookery rex --task rex-task --json --wait=5)
+[ "$(printf '%s' "$seat" | jq -r '.task')" = "rex-task" ] || fail "rex did not report the workspace: $seat"
+[ "$(printf '%s' "$seat" | jq -r '.task_id')" = "rex-task" ] || fail "rex did not report the task: $seat"
+[ "$(printf '%s' "$seat" | jq -r '.rex_block')" = "block:rex-task" ] || fail "rex did not return the block: $seat"
+[ "$(printf '%s' "$seat" | jq -r '.agent_session')" = "ses_rex_test" ] || fail "rex did not wait for the session: $seat"
+[ "$(printf '%s' "$seat" | jq -r '.ready')" = "true" ] || fail "rex did not report ready: $seat"
+[ -d "$(printf '%s' "$seat" | jq -r '.dir')" ] || fail "rex reported a missing directory: $seat"
+printf '%s\n' "$(jq -r '.tasks[] | select(.id == "rex-task") | .workspaces[]' "$ROOKERY_BASE/tasks.json")" | grep -qx "rex-task" || fail "rex did not assign the workspace to the task"
+grep -F 'window new rex-task -s session:test' "$FAKE_REX_LOG" >/dev/null || fail "rex did not target the session: $(cat "$FAKE_REX_LOG")"
+grep -F -- '-- opencode' "$FAKE_REX_LOG" >/dev/null || fail "rex did not start the agent: $(cat "$FAKE_REX_LOG")"
+
+# A second seat suffixes the name and leaves the focus alone.
+seat2=$(rookery rex --task rex-task --json --no-focus --wait=5)
+[ "$(printf '%s' "$seat2" | jq -r '.task')" = "rex-task-2" ] || fail "a second rex seat did not suffix: $seat2"
+grep -F 'window new rex-task-2' "$FAKE_REX_LOG" | grep -Fq -- '--focus=false' || fail "rex did not pass --focus=false: $(cat "$FAKE_REX_LOG")"
+
+# The caller's rex-seat claim picks the live pane without REX_BLOCK.
+printf 'block:caller\n' >"$work/rex-seat/ses_caller.$$"
+before=$(wc -l <"$FAKE_REX_LOG")
+OPENCODE_SESSION_ID=ses_caller rookery rex --task rex-task --json --wait=5 >/dev/null
+tail -n +"$((before + 1))" "$FAKE_REX_LOG" | grep -Fq -- '-s block:caller' || fail "rex did not use the caller's claim"
+
+# An explicit session wins over every claim.
+before=$(wc -l <"$FAKE_REX_LOG")
+rookery rex --task rex-task --session session:explicit --json --wait=5 >/dev/null
+tail -n +"$((before + 1))" "$FAKE_REX_LOG" | grep -Fq -- '-s session:explicit' || fail "rex ignored --session"
+
+# With no caller context, one Rex session is usable and several refuse.
+before=$(wc -l <"$FAKE_REX_LOG")
+FAKE_REX_SESSIONS='[{"session_id":"session:one"}]' rookery rex --task rex-task --json --wait=5 >/dev/null
+tail -n +"$((before + 1))" "$FAKE_REX_LOG" | grep -Fq -- '-s session:one' || fail "rex did not use the only session"
+if out=$(FAKE_REX_SESSIONS='[{"session_id":"session:a"},{"session_id":"session:b"}]' rookery rex --task rex-task --json 2>&1); then
+	fail "rex guessed between two sessions"
+fi
+printf '%s' "$out" | grep -Fq "2 Rex sessions are running" || fail "rex did not refuse ambiguous sessions: $out"
+
+# --wait fails loudly when no session reports the block.
+if out=$(FAKE_REX_NO_CLAIM=1 rookery rex --task rex-task --json --wait=1 2>&1); then
+	fail "rex reported ready without a claim"
+fi
+printf '%s' "$out" | grep -Fq "no OpenCode session reported within 1s" || fail "rex did not report the wait timeout: $out"
+
+# A live workspace refuses a second agent.
+(
+	cd "$ROOKERY_BASE/${ws_prefix}rex-task"
+	exec sleep 30
+) &
+sleeper=$!
+sleep 0.3
+if out=$(rookery rex rex-task --json 2>&1); then fail "rex started a second agent in a live workspace"; fi
+printf '%s' "$out" | grep -Fq "already has a live session" || fail "rex did not report the live workspace: $out"
+kill "$sleeper" 2>/dev/null || true
+wait "$sleeper" 2>/dev/null || true
+
+if out=$(REX_BIN=/nonexistent rookery rex --task rex-task --json 2>&1); then fail "rex accepted a missing binary"; fi
+printf '%s' "$out" | grep -Fq "rex binary not found" || fail "rex did not report the missing binary: $out"
+
 printf 'Rookery task fixture: ok\n'

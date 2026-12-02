@@ -42,6 +42,14 @@ pub fn xdg_cache(sub: &str) -> PathBuf {
         .join(sub)
 }
 
+pub fn xdg_state(sub: &str) -> PathBuf {
+    std::env::var_os("XDG_STATE_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home().join(".local/state"))
+        .join(sub)
+}
+
 pub fn xdg_config(sub: &str) -> PathBuf {
     std::env::var_os("XDG_CONFIG_HOME")
         .filter(|v| !v.is_empty())
