@@ -54,6 +54,8 @@ pub struct Config {
     pub reap_child_age: i64,
     pub wait_stale_days: i64,
     pub task_stale_days: i64,
+    /// A task-less workspace older than this is a stray in the audit.
+    pub stray_days: i64,
     pub live_exclude: Regex,
     pub board_jobs: usize,
     pub no_maint: bool,
@@ -105,6 +107,7 @@ impl Config {
             reap_child_age: env_i64("ROOKERY_REAP_CHILD_AGE", 604800),
             wait_stale_days: env_i64("ROOKERY_WAIT_STALE_DAYS", 14),
             task_stale_days: env_i64("ROOKERY_TASK_STALE_DAYS", 14),
+            stray_days: env_i64("ROOKERY_STRAY_DAYS", 7),
             live_exclude,
             board_jobs: board_jobs(),
             no_maint: env_nonempty("ROOKERY_NO_MAINT").as_deref() == Some("1"),

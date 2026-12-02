@@ -75,6 +75,10 @@ new`. Resolve the session from `--session`, `REX_BLOCK`, the caller's
   rex-seat claim, or the only running session; an ambiguous claim is an error,
   never a guess. `--wait` waits for a new claim on the opened block, not for
   the block alone. Never depend on the client's `init.lua`.
+- The audit is a read model: derive stray, blocked, silent and stale in
+  `core`, expose the counts in the task-first JSON, and never write a marker,
+  a workspace or task state. Notifications belong to the digest or the
+  orchestrator, not to Rookery.
 - The package wraps jj, rip, direnv and the other runtime inputs on PATH.
   Consumers that follow their own nixpkgs get that nixpkgs's jj; do not assume
   the version in this flake is the one at runtime.

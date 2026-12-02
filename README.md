@@ -73,6 +73,7 @@ and `cargo build --release -p rookery-tui`. The v0.4.0 shell remains as
 | `rookery title <text...>`                                                          | claim the current seat: describe, rename the workspace and tab                             |
 | `rookery ls [--counts\|--board\|--json] [--refresh]`                               | classify every workspace                                                                   |
 | `rookery ls --tasks [--json] [--refresh]`                                          | the task-first lanes over the task tree, with roles and facts                              |
+| `rookery audit [--json]`                                                           | derive the stray, blocked, silent and stale exceptions without writing                     |
 | `rookery task add [--id ID] [--parent ID] [--notes TEXT] <title...>`               | create a backlog task or a child of an existing task                                       |
 | `rookery task parent [--clear] <child> [<parent>]`                                 | set or clear a task's parent                                                               |
 | `rookery task assign [--move] <task> <workspace>`                                  | group an existing workspace under a task                                                   |
@@ -159,8 +160,9 @@ and clearing `--pr` clears its state. They are not part of the lifecycle and a
 store without them reads the same. `ls --tasks` renders the task-first lanes
 over the tree, and `ls --tasks --json` is the task-first read model; the
 workspace-first `ls --json` keeps its contract. The task-first document is
-version 2: a card gains `pr_state` and `orchestrator`, and each root gains
-`cleanup_eligible` and `cleanup_blockers`.
+version 2: a card gains `pr_state` and `orchestrator`, each root gains
+`cleanup_eligible` and `cleanup_blockers`, and the document carries the
+`exceptions` counts the audit derives.
 
 The cleanup gate is derived, never stored. A root is eligible when its status is
 `done`, no workspace in the subtree is parked, live, unpushed, in flight, or
@@ -250,6 +252,22 @@ only after the new pane's TUI reports its OpenCode session through the same
 claim, so the caller can prompt it immediately; the block id is the command's
 output. The launcher never needs the Rex client's `init.lua`, and
 `rookery herdr` remains the fallback.
+
+## Audit
+
+`rookery audit [--json]` lists four derived groups and never writes task state,
+a marker or a workspace:
+
+- `stray`: a task-less workspace that is live or has unpushed work, or an idle
+  task-less empty/merged workspace older than `ROOKERY_STRAY_DAYS` (default 7).
+- `blocked`: a parked workspace or a conflict.
+- `silent`: an open task untouched for `ROOKERY_TASK_STALE_DAYS` (default 14).
+- `stale`: an idle empty/merged workspace past the gc age, excluding an open
+  task's workers and a linked lead seat.
+
+The same counts are the `exceptions` object in `ls --tasks --json`. The text
+output is for a person; the JSON is for the digest or a scheduler. Rookery only
+reports: the daily digest or the orchestrator decides whether to notify.
 
 ## Leads and subagents
 
@@ -424,6 +442,8 @@ The TUI has no environment counterpart.
   password is read from
 - `ROOKERY_TASK_STALE_DAYS` (default 14) surfaces an open task that has not
   been touched; `task note` resets the clock
+- `ROOKERY_STRAY_DAYS` (default 7) is the age after which an idle task-less
+  workspace is reported as stray
 - `ROOKERY_BOARD_JOBS` (default 8, clamped 1-32) bounds the board's parallel work
 - `ROOKERY_LIVE_EXCLUDE` adds a `grep -E` pattern to the liveness exclusion
 - `ROOKERY_HOOK_{PRE,POST}_{CREATE,DELETE}` run around create and remove, with

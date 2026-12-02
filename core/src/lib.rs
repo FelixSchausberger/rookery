@@ -2,6 +2,7 @@
 // lifecycle verbs and the seat backends. The CLI and the TUI are frontends;
 // this crate never prints to the terminal and never exits.
 pub mod agent_api;
+pub mod audit;
 pub mod board;
 pub mod config;
 pub mod error;

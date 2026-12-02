@@ -1,3 +1,4 @@
+use crate::audit::{self, Exceptions, Thresholds};
 use crate::config::Config;
 use crate::error::{Error, Result};
 use crate::jj::{self, State, WsEntry};
@@ -305,10 +306,12 @@ impl Board {
 
     /// The task-first read model as one JSON document. The workspace-first
     /// `render_json` stays the `ls --json` contract.
-    pub fn render_tasks_json(&self, base: &Path) -> String {
+    pub fn render_tasks_json(&self, base: &Path, thresholds: &Thresholds) -> String {
         let lanes = self.task_lanes_with_base(base);
+        let report = audit::audit(self, now_secs(), thresholds);
         let doc = TasksDoc {
             version: 2,
+            exceptions: report.counts,
             lanes: lanes
                 .iter()
                 .map(|lane| TasksLane {
@@ -1050,6 +1053,7 @@ struct WaitJson<'a> {
 #[derive(Serialize)]
 struct TasksDoc<'a> {
     version: u32,
+    exceptions: Exceptions,
     lanes: Vec<TasksLane<'a>>,
 }
 
@@ -1672,9 +1676,17 @@ mod tests {
         assert!(text.contains("pr https://example.invalid/pr/2"));
         assert!(text.contains("worker  The child"));
 
+        let thresholds = Thresholds {
+            stray_days: 7,
+            task_stale_days: 14,
+            gc_age: 86_400,
+            gc_empty_age: 21_600,
+        };
         let doc: serde_json::Value =
-            serde_json::from_str(board.render_tasks_json(Path::new(".")).trim()).unwrap();
+            serde_json::from_str(board.render_tasks_json(Path::new("."), &thresholds).trim())
+                .unwrap();
         assert_eq!(doc["version"], 2);
+        assert!(doc["exceptions"].is_object());
         let mut tasks = Vec::new();
         for lane in doc["lanes"].as_array().unwrap() {
             for task in lane["tasks"].as_array().unwrap() {
