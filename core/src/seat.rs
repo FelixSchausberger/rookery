@@ -437,38 +437,47 @@ fn rename_tab(final_name: &str) {
     }
 }
 
-pub fn herdr(config: &Config, options: &HerdrOptions) -> Result<HerdrSeat> {
+/// Pick the workspace name for a new seat. `--task` names it after the task
+/// and suffixes when the name is taken; a caller-given name is used as is; the
+/// default is a time stamp. The verb keeps each refusal prefixed for the
+/// calling backend.
+pub fn seat_name(
+    config: &Config,
+    task_id: Option<&str>,
+    name: Option<&str>,
+    verb: &str,
+) -> Result<String> {
     let store = Store::new(&config.base);
-    let task = if let Some(task_id) = &options.task_id {
+    let task = if let Some(task_id) = task_id {
         if !valid_task(task_id) {
             return Err(Error::invalid(format!(
-                "rookery herdr: invalid task '{task_id}' (use [A-Za-z0-9._-])"
+                "{verb}: invalid task '{task_id}' (use [A-Za-z0-9._-])"
             )));
         }
         if !store.is_open(task_id).unwrap_or(false) {
             return Err(Error::message(format!(
-                "rookery herdr: no open task named '{task_id}'"
+                "{verb}: no open task named '{task_id}'"
             )));
         }
-        if options.task.is_some() {
-            return Err(Error::usage(
-                "rookery herdr: --task takes no workspace name",
-            ));
+        if name.is_some() {
+            return Err(Error::usage(format!(
+                "{verb}: --task takes no workspace name"
+            )));
         }
-        let mut name = task_id.clone();
+        let mut name = task_id.to_string();
         let mut number = 2;
         while jj::exists(&name)? {
             name = format!("{task_id}-{number}");
             number += 1;
             if number > 9 {
                 return Err(Error::message(format!(
-                    "rookery herdr: no free workspace name for task '{task_id}'"
+                    "{verb}: no free workspace name for task '{task_id}'"
                 )));
             }
         }
         name
-    } else if let Some(name) = &options.task {
-        name.clone()
+    } else if let Some(name) = name {
+        name.to_string()
     } else {
         let stamp = now_secs().rem_euclid(86400);
         let mut name = format!(
@@ -494,9 +503,19 @@ pub fn herdr(config: &Config, options: &HerdrOptions) -> Result<HerdrSeat> {
     };
     if !valid_task(&task) {
         return Err(Error::invalid(format!(
-            "rookery herdr: invalid task '{task}' (use [A-Za-z0-9._-])"
+            "{verb}: invalid task '{task}' (use [A-Za-z0-9._-])"
         )));
     }
+    Ok(task)
+}
+
+pub fn herdr(config: &Config, options: &HerdrOptions) -> Result<HerdrSeat> {
+    let task = seat_name(
+        config,
+        options.task_id.as_deref(),
+        options.task.as_deref(),
+        "rookery herdr",
+    )?;
 
     let tab_root = if jj::exists("default")? {
         realpath_m(&jj::ws_root_for(config, "default")?)

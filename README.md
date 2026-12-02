@@ -3,9 +3,9 @@
 `rookery` gives every agent its own jj workspace in one repository. It creates
 the workspace, claims it with a change description, starts OpenCode rooted
 there, classifies every workspace from jj state, and reclaims the finished
-ones. It also drives herdr seats: a new workspace, a new herdr tab, and a
-lookup from an OpenCode session back to its pane. Tasks group workspaces that
-belong to one piece of work, the JSON board feeds a TUI client, and
+ones. It also drives herdr and Rex seats: a new workspace, a new tab or window,
+and a lookup from an OpenCode session back to its pane. Tasks group workspaces
+that belong to one piece of work, the JSON board feeds a TUI client, and
 `rookery-tui` renders that board.
 
 A rookery is a colony of nests in one place: one base directory, one or more
@@ -23,6 +23,7 @@ Manager module.
 - jj 0.38 or newer (`rookery` uses the `root` field of `jj workspace list`)
 - direnv for the `.envrc` approval on a new workspace
 - herdr and OpenCode for `rookery herdr`, `rookery seat`, and `rookery title`
+- Rex and its rex-seat TUI plugin for `rookery rex` (`REX_BIN` names the CLI)
 
 ## Install
 
@@ -66,6 +67,7 @@ and `cargo build --release -p rookery-tui`. The v0.4.0 shell remains as
 | ---------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
 | `rookery <task> [-- <opencode args>]`                                              | create a workspace and start OpenCode there                                                |
 | `rookery herdr [--json] [--no-focus] [--wait] [--task ID] [<task>]`                | create a workspace in a new herdr tab and start OpenCode                                   |
+| `rookery rex [--json] [--no-focus] [--session ID] [--wait] [--task ID] [<task>]`   | create a workspace in a new Rex window and start OpenCode                                  |
 | `rookery tab <task>`                                                               | create a workspace in a new zellij tab                                                     |
 | `rookery seat [--json]`                                                            | print the calling agent's herdr workspace, tab, and pane                                   |
 | `rookery title <text...>`                                                          | claim the current seat: describe, rename the workspace and tab                             |
@@ -239,6 +241,16 @@ starts a seat there in a new tab through the same path as `rookery herdr`; a
 live workspace is still refused rather than shared with a second agent. The
 verb is backend-neutral; the herdr-specific lookup stays inside the command.
 
+`rookery rex` is the same seat without the herdr tab: it creates the workspace
+and asks `rex window new` for a window in the caller's session. The target
+session comes from `--session`, then `REX_BLOCK`, then the caller's rex-seat
+claim, then the only running Rex session; an ambiguous claim or several
+sessions refuse rather than open a window in the wrong one. `--wait` returns
+only after the new pane's TUI reports its OpenCode session through the same
+claim, so the caller can prompt it immediately; the block id is the command's
+output. The launcher never needs the Rex client's `init.lua`, and
+`rookery herdr` remains the fallback.
+
 ## Leads and subagents
 
 A task with children is a lead. Its own workspace is the lead seat, and every
@@ -398,6 +410,9 @@ The TUI has no environment counterpart.
 
 - `ROOKERY_V2=1` runs the `opencode2` entry point instead of `opencode`
 - `ROOKERY_AGENT_BIN` overrides the agent CLI used by seats and `reap`
+- `REX_BIN` names the Rex CLI for `rookery rex` (default `rex`)
+- `ROOKERY_REX_SEAT_DIR` overrides the rex-seat claim directory the launcher
+  reads; it defaults to `$XDG_STATE_HOME/opencode/rex-seat`
 - `ROOKERY_REAP_CHILD_AGE` (default 604800) is the idle age after which a
   child subagent transcript is pruned; top-level conversations are never
   pruned by the default pass

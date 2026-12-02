@@ -74,6 +74,7 @@ pub fn create(
     task: &str,
     extra: &[String],
     new_tab: bool,
+    rename_seat: bool,
     warnings: &mut Vec<String>,
 ) -> Result<Launch> {
     require_valid(task)?;
@@ -127,7 +128,11 @@ pub fn create(
         warnings,
     );
     approve_envrc(config, &dir);
-    tab_rename(task);
+    // A Rex window carries its own label and must not rename the herdr tab
+    // that happens to host the caller's tool shell.
+    if rename_seat {
+        tab_rename(task);
+    }
 
     Ok(Launch {
         dir,

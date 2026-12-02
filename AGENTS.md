@@ -70,6 +70,11 @@ do not introduce it beyond the `SeatBackend` and `SessionProvider` traits.
   conflicted workspace, whose recorded PRs are merged or closed, whose recorded
   reports exist, and whose children are done. Do not add a second approval
   flag: the existing `task done` caller check is the human approval.
+- The Rex launcher creates the workspace in `core`, then drives `rex window
+new`. Resolve the session from `--session`, `REX_BLOCK`, the caller's
+  rex-seat claim, or the only running session; an ambiguous claim is an error,
+  never a guess. `--wait` waits for a new claim on the opened block, not for
+  the block alone. Never depend on the client's `init.lua`.
 - The package wraps jj, rip, direnv and the other runtime inputs on PATH.
   Consumers that follow their own nixpkgs get that nixpkgs's jj; do not assume
   the version in this flake is the one at runtime.

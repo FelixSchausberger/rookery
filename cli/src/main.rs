@@ -3,6 +3,7 @@ use rookery_core::board::Board;
 use rookery_core::config::Config;
 use rookery_core::error::{Error, Result};
 use rookery_core::lifecycle::{self, Launch, Line};
+use rookery_core::rex::{self, RexOptions};
 use rookery_core::seat::{self, HerdrOptions};
 use rookery_core::task::{Store, Task};
 use rookery_core::util::{now_secs, xdg_cache};
@@ -17,6 +18,7 @@ Usage:
   rookery <task> [-- <opencode args>...]   create a workspace and run opencode there
   rookery tab <task> [-- <opencode args>]  create a workspace in a new zellij tab
   rookery herdr [--json] [--no-focus] [--workspace ID] [--wait[=SECONDS]] [--task ID] [<task>] [-- <opencode args>]
+  rookery rex [--json] [--no-focus] [--session ID] [--wait[=SECONDS]] [--task ID] [<task>] [-- <opencode args>]
   rookery seat [--json]
   rookery title <text...>
   rookery ls [--counts|--board|--json] [--refresh]
@@ -45,7 +47,7 @@ Environment: ROOKERY_BASE, ROOKERY_WS_PREFIX, ROOKERY_TRUNK, ROOKERY_V2,
 ROOKERY_GC_AGE, ROOKERY_GC_EMPTY_AGE, ROOKERY_GC_SESSION_AGE,
 ROOKERY_REAP_CHILD_AGE, ROOKERY_WAIT_STALE_DAYS, ROOKERY_TASK_STALE_DAYS,
 ROOKERY_LIVE_EXCLUDE, ROOKERY_BOARD_JOBS, ROOKERY_NO_MAINT, ROOKERY_TASK_ASSIGN,
-ROOKERY_SESSION_ARCHIVE, ROOKERY_AGENT_BIN,
+ROOKERY_SESSION_ARCHIVE, ROOKERY_AGENT_BIN, REX_BIN, ROOKERY_REX_SEAT_DIR,
 ROOKERY_HOOK_{PRE,POST}_{CREATE,DELETE}.
 The OCWS_* names are read when the ROOKERY_* name is unset.
 ";
@@ -83,6 +85,27 @@ enum Cmd {
         no_focus: bool,
         #[arg(long)]
         workspace: Option<String>,
+        #[arg(
+            long,
+            num_args = 0..=1,
+            require_equals = true,
+            default_missing_value = "180"
+        )]
+        wait: Option<u64>,
+        #[arg(long)]
+        task: Option<String>,
+        task_name: Option<String>,
+        #[arg(last = true)]
+        extra: Vec<String>,
+    },
+    /// Create a workspace and open it in a Rex window.
+    Rex {
+        #[arg(long)]
+        json: bool,
+        #[arg(long)]
+        no_focus: bool,
+        #[arg(long)]
+        session: Option<String>,
         #[arg(
             long,
             num_args = 0..=1,
@@ -265,13 +288,13 @@ fn run(cli: Cli) -> Result<()> {
     let mut warnings: Vec<String> = Vec::new();
     match cli.command.expect("checked above") {
         Cmd::Tab { task, extra } => {
-            let launch = lifecycle::create(&config, &task, &extra, true, &mut warnings)?;
+            let launch = lifecycle::create(&config, &task, &extra, true, true, &mut warnings)?;
             print_warnings(&warnings);
             launch_process(launch)
         }
         Cmd::External(args) => {
             let (task, extra) = external_args(&args)?;
-            let launch = lifecycle::create(&config, &task, &extra, false, &mut warnings)?;
+            let launch = lifecycle::create(&config, &task, &extra, false, true, &mut warnings)?;
             print_warnings(&warnings);
             launch_process(launch)
         }
@@ -301,6 +324,31 @@ fn run(cli: Cli) -> Result<()> {
                 }
                 Err(err) => herdr_fail(err),
             }
+        }
+        Cmd::Rex {
+            json,
+            no_focus,
+            session,
+            wait,
+            task,
+            task_name,
+            extra,
+        } => {
+            let options = RexOptions {
+                focus: !no_focus,
+                session,
+                wait_secs: wait.unwrap_or(0),
+                task_id: task,
+                task: task_name,
+                extra,
+            };
+            let seat = rex::launch(&config, &options)?;
+            if json {
+                print_json(&seat)?;
+            } else {
+                println!("{}", seat.rex_block);
+            }
+            Ok(())
         }
         Cmd::Seat { json } => {
             let info = seat::seat(&config)?;
