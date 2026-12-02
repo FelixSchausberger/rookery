@@ -145,9 +145,29 @@ The tree is also the role model: a root task is the orchestrator, a child is a
 worker, and the board labels each card from the link rather than storing a
 role. `task fact <task> --pr URL --report PATH` records the two optional facts
 the board shows; `--clear` drops both. They are not part of the lifecycle and a
-store without them reads the same. `ls --tasks` renders the five derived lanes
+store without them reads the same. `ls --tasks` renders the task-first lanes
 over the tree, and `ls --tasks --json` is the task-first read model; the
 workspace-first `ls --json` keeps its contract.
+
+The task-first lanes are derived per root task, never stored:
+
+- `ready`: no work has started (no workspaces, or every workspace is empty).
+- `orchestrating`: a live process or unpushed work in the subtree.
+- `needs_you`: a child's workspace is parked, or any workspace conflicts.
+- `review`: the root's PR is recorded and nothing is live or unpushed, or at
+  least one workspace is merged or in flight and nothing is live or unpushed.
+- `done`: the task status is `done`.
+- `stray`: a workspace with no visible task.
+- `paused`: the root's own workspace is parked and no PR is recorded.
+
+A recorded PR is the review signal: a lead that stops for review records
+`task fact --pr` before it parks its own workspace, so its wait reads as
+`review`; a parked task with no PR reads as `paused`. A blocked child is the
+person's: the lead parks it with `rookery wait`, and the root moves to
+`needs_you`. Action outranks lifecycle, so a parked worker on a done task still
+shows `needs_you`. The TUI still groups its cards in the workspace-first five
+lanes; the task-first lanes are the `ls --tasks` read model until the TUI moves
+to them.
 
 The task status is the lifecycle authority. `open` (the default) holds every
 grouped workspace out of `gc` and out of `clean --apply`, so a worker that
@@ -213,11 +233,12 @@ the board.
   and lets `clean --apply` refuse anything with live, unpushed, or conflicted
   work. There is no kill button on the board.
 - A lead stops for review. When every report is integrated, the lead records
-  the outcome and open follow-ups with `task note`, parks its own workspace
-  with `rookery wait <lead> "awaiting human review: ..."`, and reports. Only
-  after the person approves does it run `task done --recursive`,
-  `clean --apply`, and `task archive` on the children and the lead. The lead's
-  conversation is never part of that cleanup.
+  the outcome and open follow-ups with `task note`, records the PR with
+  `task fact --pr`, parks its own workspace with
+  `rookery wait <lead> "awaiting human review: ..."`, and reports. Only after
+  the person approves does it run `task done --recursive`, `clean --apply`,
+  and `task archive` on the children and the lead. The lead's conversation is
+  never part of that cleanup.
 
 ## Board TUI
 

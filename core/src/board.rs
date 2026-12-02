@@ -2,7 +2,7 @@ use crate::config::Config;
 use crate::error::{Error, Result};
 use crate::jj::{self, State, WsEntry};
 use crate::session::{SessionProvider, SessionRow, SqliteSessions};
-use crate::task::{Store, Task};
+use crate::task::{DONE, OPEN, Store, Task};
 use crate::util::{is_writable, now_secs, realpath_m, sha256_hex};
 use regex::Regex;
 use serde::Serialize;
@@ -278,13 +278,14 @@ impl Board {
         out
     }
 
-    /// The task-first board: the five lanes over the task tree. Roles and facts
-    /// come from the task store; the text is for a terminal without the TUI.
+    /// The task-first board: the seven lanes over the task tree. Roles and
+    /// facts come from the task store; the text is for a terminal without the
+    /// TUI.
     pub fn render_tasks(&self) -> String {
         let mut out = String::from(
             "rookery tasks - lanes over the task tree; roles and facts come from the task store\n",
         );
-        for lane in self.lanes() {
+        for lane in self.task_lanes() {
             out.push('\n');
             out.push_str(&format!(
                 "{} ({})\n",
@@ -305,7 +306,7 @@ impl Board {
     /// The task-first read model as one JSON document. The workspace-first
     /// `render_json` stays the `ls --json` contract.
     pub fn render_tasks_json(&self) -> String {
-        let lanes = self.lanes();
+        let lanes = self.task_lanes();
         let doc = TasksDoc {
             version: 1,
             lanes: lanes
@@ -390,12 +391,12 @@ impl Board {
         out
     }
 
-    /// The TUI's five derived lanes. Roots are tasks with no parent (or a
-    /// parent the store no longer has); their children travel with them and
-    /// never occupy a lane of their own. A workspace with no visible task is
-    /// its own row; a done task stays grouped until its last workspace is
-    /// removed, and archived tasks are hidden.
-    pub fn lanes(&self) -> Vec<LaneView> {
+    /// Every root card: tasks with no parent (or a parent the store no longer
+    /// has), plus a pseudo-root for each workspace with no visible task.
+    /// Children travel with their root and never occupy a lane of their own; a
+    /// done task stays grouped until its last workspace is removed, and
+    /// archived tasks are hidden.
+    fn task_roots(&self) -> Vec<TaskView> {
         let visible: BTreeMap<&str, &Task> = self
             .tasks
             .iter()
@@ -428,6 +429,7 @@ impl Board {
                     TaskView {
                         id: Some((*id).to_string()),
                         title: task.title.clone(),
+                        status: task.status.clone(),
                         role: None,
                         pr: task.pr.clone(),
                         report: task.report.clone(),
@@ -479,6 +481,7 @@ impl Board {
             roots.push(TaskView {
                 id: None,
                 title,
+                status: OPEN.to_string(),
                 role: None,
                 pr: None,
                 report: None,
@@ -491,6 +494,13 @@ impl Board {
             view.children.sort_by(compare_views);
         }
         roots.sort_by(compare_views);
+        roots
+    }
+
+    /// The TUI's five workspace-first lanes. A workspace with no visible task
+    /// is its own row, and a done task stays grouped until its last workspace
+    /// is removed.
+    pub fn lanes(&self) -> Vec<LaneView> {
         let mut lanes: Vec<LaneView> = Lane::ALL
             .iter()
             .map(|lane| LaneView {
@@ -498,8 +508,29 @@ impl Board {
                 tasks: Vec::new(),
             })
             .collect();
-        for view in roots {
+        for view in self.task_roots() {
             let lane = derive_lane(&subtree_rows(&view));
+            lanes[lane.index()].tasks.push(view);
+        }
+        lanes
+    }
+
+    /// The task-first board's seven lanes. A workspace with no visible task is
+    /// stray work, not a task; every other root gets a lane from its subtree.
+    pub fn task_lanes(&self) -> Vec<TaskLaneView> {
+        let mut lanes: Vec<TaskLaneView> = TaskLane::ALL
+            .iter()
+            .map(|lane| TaskLaneView {
+                lane: *lane,
+                tasks: Vec::new(),
+            })
+            .collect();
+        for view in self.task_roots() {
+            let lane = if view.id.is_none() {
+                TaskLane::Stray
+            } else {
+                derive_task_lane(&view)
+            };
             lanes[lane.index()].tasks.push(view);
         }
         lanes
@@ -1016,17 +1047,6 @@ impl Lane {
         }
     }
 
-    /// The stable key in the task-first JSON.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Lane::Backlog => "backlog",
-            Lane::Active => "active",
-            Lane::Review => "review",
-            Lane::Blocked => "blocked",
-            Lane::ToClean => "to-clean",
-        }
-    }
-
     fn index(self) -> usize {
         match self {
             Lane::Backlog => 0,
@@ -1038,10 +1058,76 @@ impl Lane {
     }
 }
 
+/// The task-first board's lane vocabulary. It is derived per root task from the
+/// task's lifecycle and its workspace subtree, never stored.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum TaskLane {
+    #[default]
+    Ready,
+    Orchestrating,
+    NeedsYou,
+    Review,
+    Done,
+    Stray,
+    Paused,
+}
+
+impl TaskLane {
+    pub const ALL: [TaskLane; 7] = [
+        TaskLane::Ready,
+        TaskLane::Orchestrating,
+        TaskLane::NeedsYou,
+        TaskLane::Review,
+        TaskLane::Done,
+        TaskLane::Stray,
+        TaskLane::Paused,
+    ];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            TaskLane::Ready => "Ready",
+            TaskLane::Orchestrating => "Orchestrating",
+            TaskLane::NeedsYou => "Needs You",
+            TaskLane::Review => "Review",
+            TaskLane::Done => "Done",
+            TaskLane::Stray => "Stray",
+            TaskLane::Paused => "Paused",
+        }
+    }
+
+    /// The stable key in the task-first JSON.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TaskLane::Ready => "ready",
+            TaskLane::Orchestrating => "orchestrating",
+            TaskLane::NeedsYou => "needs_you",
+            TaskLane::Review => "review",
+            TaskLane::Done => "done",
+            TaskLane::Stray => "stray",
+            TaskLane::Paused => "paused",
+        }
+    }
+
+    fn index(self) -> usize {
+        match self {
+            TaskLane::Ready => 0,
+            TaskLane::Orchestrating => 1,
+            TaskLane::NeedsYou => 2,
+            TaskLane::Review => 3,
+            TaskLane::Done => 4,
+            TaskLane::Stray => 5,
+            TaskLane::Paused => 6,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TaskView {
     pub id: Option<String>,
     pub title: String,
+    /// The task's lifecycle status. The task-first lane needs it; a standalone
+    /// workspace row reads as open.
+    pub status: String,
     /// A root task owns the work and is the orchestrator; a child is a worker.
     /// A workspace row with no task has no role.
     pub role: Option<Role>,
@@ -1079,6 +1165,12 @@ pub struct LaneView {
     pub tasks: Vec<TaskView>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TaskLaneView {
+    pub lane: TaskLane,
+    pub tasks: Vec<TaskView>,
+}
+
 pub fn derive_lane(workspaces: &[WorkspaceRow]) -> Lane {
     if workspaces.is_empty() {
         return Lane::Backlog;
@@ -1099,6 +1191,42 @@ pub fn derive_lane(workspaces: &[WorkspaceRow]) -> Lane {
         return Lane::Active;
     }
     Lane::Review
+}
+
+/// The task-first lane for a root card. Action outranks lifecycle: a parked
+/// worker or a conflict is the person's even when the task is already done. A
+/// recorded PR turns the root's own wait into a review stop; without one the
+/// wait is a pause.
+pub fn derive_task_lane(view: &TaskView) -> TaskLane {
+    let rows = subtree_rows(view);
+    let worker_wait = view
+        .children
+        .iter()
+        .any(|child| child.workspaces.iter().any(|row| row.wait.is_some()));
+    if worker_wait || rows.iter().any(|row| row.state == State::Conflict) {
+        return TaskLane::NeedsYou;
+    }
+    if view.status == DONE {
+        return TaskLane::Done;
+    }
+    let root_wait = view.workspaces.iter().any(|row| row.wait.is_some());
+    let has_pr = view.pr.is_some();
+    let active = rows
+        .iter()
+        .any(|row| row.hold == Hold::Live || row.state == State::Unpushed);
+    if has_pr && (root_wait || !active) {
+        return TaskLane::Review;
+    }
+    if root_wait {
+        return TaskLane::Paused;
+    }
+    if active {
+        return TaskLane::Orchestrating;
+    }
+    if rows.is_empty() || rows.iter().all(|row| row.state == State::Empty) {
+        return TaskLane::Ready;
+    }
+    TaskLane::Review
 }
 
 #[cfg(test)]
@@ -1142,6 +1270,163 @@ mod tests {
         both.clean = Some(CleanInfo::default());
         both.wait = Some(WaitInfo::default());
         assert_eq!(derive_lane(&[both]), Lane::ToClean);
+    }
+
+    fn task_view(
+        id: Option<&str>,
+        status: &str,
+        workspaces: Vec<WorkspaceRow>,
+        children: Vec<TaskView>,
+    ) -> TaskView {
+        TaskView {
+            id: id.map(str::to_string),
+            title: "The task".to_string(),
+            status: status.to_string(),
+            role: None,
+            pr: None,
+            report: None,
+            parent: None,
+            workspaces,
+            children,
+        }
+    }
+
+    #[test]
+    fn task_lanes_follow_the_subtree() {
+        assert_eq!(
+            derive_task_lane(&task_view(Some("t"), "open", Vec::new(), Vec::new())),
+            TaskLane::Ready
+        );
+        assert_eq!(
+            derive_task_lane(&task_view(
+                Some("t"),
+                "open",
+                vec![row("a", State::Empty)],
+                Vec::new()
+            )),
+            TaskLane::Ready
+        );
+
+        let mut live = row("a", State::Empty);
+        live.hold = Hold::Live;
+        assert_eq!(
+            derive_task_lane(&task_view(Some("t"), "open", vec![live], Vec::new())),
+            TaskLane::Orchestrating
+        );
+        assert_eq!(
+            derive_task_lane(&task_view(
+                Some("t"),
+                "open",
+                vec![row("a", State::Unpushed)],
+                Vec::new()
+            )),
+            TaskLane::Orchestrating
+        );
+
+        let mut parked = row("a", State::Empty);
+        parked.wait = Some(WaitInfo::default());
+        assert_eq!(
+            derive_task_lane(&task_view(Some("t"), "open", vec![parked], Vec::new())),
+            TaskLane::Paused
+        );
+
+        assert_eq!(
+            derive_task_lane(&task_view(
+                Some("t"),
+                "open",
+                vec![row("a", State::Conflict)],
+                Vec::new()
+            )),
+            TaskLane::NeedsYou
+        );
+        let mut parked_child = row("b", State::Merged);
+        parked_child.wait = Some(WaitInfo::default());
+        let child = task_view(Some("c"), "open", vec![parked_child], Vec::new());
+        assert_eq!(
+            derive_task_lane(&task_view(
+                Some("t"),
+                "open",
+                vec![row("a", State::Merged)],
+                vec![child]
+            )),
+            TaskLane::NeedsYou
+        );
+        let mut blocked_done = row("b", State::Merged);
+        blocked_done.wait = Some(WaitInfo::default());
+        let child = task_view(Some("c"), "open", vec![blocked_done], Vec::new());
+        assert_eq!(
+            derive_task_lane(&task_view(
+                Some("t"),
+                "done",
+                vec![row("a", State::Merged)],
+                vec![child]
+            )),
+            TaskLane::NeedsYou
+        );
+
+        assert_eq!(
+            derive_task_lane(&task_view(
+                Some("t"),
+                "open",
+                vec![row("a", State::Merged)],
+                Vec::new()
+            )),
+            TaskLane::Review
+        );
+        assert_eq!(
+            derive_task_lane(&task_view(
+                Some("t"),
+                "done",
+                vec![row("a", State::Unpushed)],
+                Vec::new()
+            )),
+            TaskLane::Done
+        );
+
+        let mut review = task_view(Some("t"), "open", vec![row("a", State::Merged)], Vec::new());
+        review.pr = Some("https://example.invalid/pr/1".to_string());
+        assert_eq!(derive_task_lane(&review), TaskLane::Review);
+
+        // A recorded PR makes the root's own wait a review stop, not a pause.
+        let mut review_wait = row("a", State::Merged);
+        review_wait.wait = Some(WaitInfo::default());
+        let mut review = task_view(Some("t"), "open", vec![review_wait], Vec::new());
+        review.pr = Some("https://example.invalid/pr/1".to_string());
+        assert_eq!(derive_task_lane(&review), TaskLane::Review);
+    }
+
+    #[test]
+    fn task_lanes_keep_the_vocabulary_and_put_standalone_work_in_stray() {
+        let board = Board {
+            workspaces: vec![row("loose", State::Unpushed)],
+            tasks: Vec::new(),
+        };
+        let lanes = board.task_lanes();
+        let keys: Vec<&str> = lanes.iter().map(|lane| lane.lane.as_str()).collect();
+        assert_eq!(
+            keys,
+            [
+                "ready",
+                "orchestrating",
+                "needs_you",
+                "review",
+                "done",
+                "stray",
+                "paused"
+            ]
+        );
+        let stray = lanes
+            .iter()
+            .find(|lane| lane.lane == TaskLane::Stray)
+            .unwrap();
+        assert_eq!(stray.tasks.len(), 1);
+        assert_eq!(stray.tasks[0].id, None);
+        assert!(
+            lanes
+                .iter()
+                .filter(|lane| lane.lane != TaskLane::Stray)
+                .all(|lane| lane.tasks.is_empty())
+        );
     }
 
     #[test]
