@@ -268,6 +268,14 @@ enum TaskCmd {
 }
 
 fn main() -> std::process::ExitCode {
+    // Rust ignores SIGPIPE by default, so a consumer that closes the pipe
+    // turns the next print! into a panic and a core dump. Restore the default
+    // disposition so a closed pipeline ends the CLI normally.
+    // SAFETY: the disposition is process-global and is set before any threads
+    // or output paths start.
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+    }
     let cli = Cli::parse();
     match run(cli) {
         Ok(()) => std::process::ExitCode::SUCCESS,

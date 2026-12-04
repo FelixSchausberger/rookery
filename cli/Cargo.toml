@@ -16,5 +16,6 @@ path = "src/main.rs"
 [dependencies]
 rookery-core = { path = "../core" }
 clap.workspace = true
+libc.workspace = true
 serde.workspace = true
 serde_json.workspace = true
