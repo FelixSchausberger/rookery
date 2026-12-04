@@ -680,6 +680,7 @@ name = "rookery-cli"
 version = "0.8.3"
 dependencies = [
  "clap",
+ "libc",
  "rookery-core",
  "serde",
  "serde_json",
