@@ -75,6 +75,7 @@ and `cargo build --release -p rookery-tui`. The v0.4.0 shell remains as
 | `rookery ls [--counts\|--board\|--json] [--refresh]`                               | classify every workspace                                                                   |
 | `rookery ls --tasks [--json] [--refresh]`                                          | the task-first lanes over the task tree, with roles and facts                              |
 | `rookery audit [--json]`                                                           | derive the stray, blocked, silent and stale exceptions without writing                     |
+| `rookery why <task>`                                                               | explain each cleanup-gate condition for a root task                                        |
 | `rookery task add [--id ID] [--parent ID] [--notes TEXT] <title...>`               | create a backlog task or a child of an existing task                                       |
 | `rookery task parent [--clear] <child> [<parent>]`                                 | set or clear a task's parent                                                               |
 | `rookery task assign [--move] <task> <workspace>`                                  | group an existing workspace under a task                                                   |
@@ -172,6 +173,12 @@ path exists, and every child task is `done`. The blockers name the refusal, so
 the board and a person can see what is left. The lead seat is reported
 separately: it never makes the workers ineligible, and `clean --apply` keeps it
 until release.
+
+`rookery why <task>` prints the gate condition by condition: the task status,
+every recorded PR state, every report path, each child's status, and each
+workspace's wait, live process and jj state. The failed lines are exactly the
+`cleanup_blockers` from `ls --tasks --json`, because both come from one derived
+pass. A worker has no gate of its own; the command names its root.
 
 The task-first lanes are derived per root task, never stored:
 

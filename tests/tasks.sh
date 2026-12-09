@@ -430,17 +430,32 @@ gate=$(rookery ls --tasks --json | jq -c --arg id gate '[.. | objects | select(.
 [ "$(printf '%s' "$gate" | jq -r '.cleanup_eligible')" = "true" ] || fail "a fully merged, reported task is not eligible: $gate"
 [ "$(printf '%s' "$gate" | jq -r '.cleanup_blockers | length')" -eq 0 ] || fail "an eligible task has blockers: $gate"
 
+# `why` explains the same gate; its failed lines are the JSON blockers.
+before=$(sha256sum "$ROOKERY_BASE/tasks.json")
+why=$(rookery why gate)
+after=$(sha256sum "$ROOKERY_BASE/tasks.json")
+[ "$before" = "$after" ] || fail "why wrote the task store"
+printf '%s' "$why" | grep -Fq "cleanup eligible" || fail "why did not report the clean gate: $why"
+printf '%s' "$why" | grep -Fq "PASS status done" || fail "why missed the status: $why"
+printf '%s' "$why" | grep -Fq "PASS pr merged (gate)" || fail "why missed the merged PR: $why"
+printf '%s' "$why" | grep -Fq "PASS report present (" || fail "why missed the report: $why"
+
 # An open PR refuses the gate.
 rookery task fact gate --pr-state open >/dev/null
 gate=$(rookery ls --tasks --json | jq -c --arg id gate '[.. | objects | select(.id == $id)][0]')
 [ "$(printf '%s' "$gate" | jq -r '.cleanup_eligible')" = "false" ] || fail "an open PR stayed eligible: $gate"
 [ "$(printf '%s' "$gate" | jq -r '[.cleanup_blockers[] | select(startswith("pr open"))] | length')" -eq 1 ] || fail "the open PR blocker is missing: $gate"
+why=$(rookery why gate)
+printf '%s' "$why" | grep -Fq "cleanup blocked" || fail "why did not report the open PR: $why"
+printf '%s' "$why" | grep -Fq "FAIL pr open (gate)" || fail "why missed the open PR: $why"
 rookery task fact gate --pr-state merged >/dev/null
 
 # A missing report refuses the gate; restoring it clears the refusal.
 mv "$work/reports/gate.md" "$work/reports/gate.md.away"
 gate=$(rookery ls --tasks --json | jq -c --arg id gate '[.. | objects | select(.id == $id)][0]')
 [ "$(printf '%s' "$gate" | jq -r '[.cleanup_blockers[] | select(startswith("report missing"))] | length')" -eq 1 ] || fail "the missing report blocker is missing: $gate"
+why=$(rookery why gate)
+printf '%s' "$why" | grep -Fq "FAIL report missing (" || fail "why missed the missing report: $why"
 mv "$work/reports/gate.md.away" "$work/reports/gate.md"
 
 # Unpushed work refuses the gate.
@@ -455,12 +470,26 @@ rookery task assign gate-work gate-work >/dev/null
 rookery task "done" gate-work >/dev/null
 gatework=$(rookery ls --tasks --json | jq -c --arg id gate-work '[.. | objects | select(.id == $id)][0]')
 [ "$(printf '%s' "$gatework" | jq -r '[.cleanup_blockers[] | select(startswith("unpushed"))] | length')" -eq 1 ] || fail "the unpushed blocker is missing: $gatework"
+why=$(rookery why gate-work)
+printf '%s' "$why" | grep -Fq "FAIL unpushed gate-work" || fail "why missed the unpushed workspace: $why"
 
 # A parked worker refuses the gate.
 rookery wait gate-work "external review" >/dev/null
 gatework=$(rookery ls --tasks --json | jq -c --arg id gate-work '[.. | objects | select(.id == $id)][0]')
 [ "$(printf '%s' "$gatework" | jq -r '[.cleanup_blockers[] | select(startswith("wait "))] | length')" -eq 1 ] || fail "the wait blocker is missing: $gatework"
+why=$(rookery why gate-work)
+printf '%s' "$why" | grep -Fq "FAIL wait gate-work (external review)" || fail "why missed the wait: $why"
 rookery go gate-work >/dev/null
+
+# A child task has no gate of its own; the command names its root.
+rookery task add --id why-parent "Why parent" >/dev/null
+rookery task add --id why-child --parent why-parent "Why child" >/dev/null
+if out=$(rookery why why-child 2>&1); then fail "why explained a worker"; fi
+printf '%s' "$out" | grep -Fq "worker of 'why-parent'" || fail "why did not name the worker's root: $out"
+rookery task archive why-child >/dev/null
+rookery task archive why-parent >/dev/null
+if out=$(rookery why missing-task 2>&1); then fail "why explained a missing task"; fi
+printf '%s' "$out" | grep -Fq "no visible task named 'missing-task'" || fail "why did not report the missing task: $out"
 
 # --- the lead seat -------------------------------------------------------
 jj workspace add "$ROOKERY_BASE/${ws_prefix}lead-seat" --name lead-seat -r main@origin -m "lead-seat: started from main@origin" >/dev/null 2>&1

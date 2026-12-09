@@ -25,6 +25,7 @@ Usage:
   rookery ls [--counts|--board|--json] [--refresh]
   rookery ls --tasks [--json] [--refresh]  task-first lanes with roles and facts
   rookery audit [--json]                   derived stray/blocked/silent/stale exceptions
+  rookery why <task>                       explain the cleanup gate for a root task
   rookery task add [--id ID] [--parent ID] [--notes TEXT] <title...>
   rookery task parent [--clear] <child> [<parent>]
   rookery task assign [--move] <task> <workspace>
@@ -153,6 +154,8 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Explain the cleanup gate for a root task.
+    Why { task: String },
     /// Group workspaces under a stable task id.
     Task {
         #[command(subcommand)]
@@ -460,6 +463,26 @@ fn run(cli: Cli) -> Result<()> {
                 print_json(&report)?;
             } else {
                 print!("{}", audit::render_text(&report));
+            }
+            Ok(())
+        }
+        Cmd::Why { task } => {
+            let board = Board::load(&config, true, true)?;
+            let gate = board.cleanup_explanation(&task, &config.base)?;
+            println!(
+                "rookery why {task}: {}",
+                if gate.eligible {
+                    "cleanup eligible"
+                } else {
+                    "cleanup blocked"
+                }
+            );
+            for condition in &gate.conditions {
+                println!(
+                    "  {} {}",
+                    if condition.ok { "PASS" } else { "FAIL" },
+                    condition.label
+                );
             }
             Ok(())
         }
