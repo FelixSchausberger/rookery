@@ -122,7 +122,7 @@ enum Cmd {
         #[arg(last = true)]
         extra: Vec<String>,
     },
-    /// Print the calling agent's herdr workspace, tab and pane.
+    /// Print the calling agent's Rex block or herdr workspace, tab and pane.
     Seat {
         #[arg(long)]
         json: bool,
@@ -370,6 +370,12 @@ fn run(cli: Cli) -> Result<()> {
             let info = seat::seat(&config)?;
             if json {
                 print_json(&info)
+            } else if info.source == "rex" {
+                println!(
+                    "{}\t{}\t{}\t{}",
+                    info.task, info.rex_block, info.agent_session, info.ready
+                );
+                Ok(())
             } else {
                 println!(
                     "{}\t{}\t{}\t{}",

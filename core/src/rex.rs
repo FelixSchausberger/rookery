@@ -10,7 +10,7 @@ use serde::Serialize;
 use serde_json::Value;
 use std::fs;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Output};
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Debug, Default)]
@@ -36,9 +36,9 @@ pub struct RexSeat {
     pub ready: bool,
 }
 
-struct Claim {
-    session: String,
-    block: String,
+pub(crate) struct Claim {
+    pub(crate) session: String,
+    pub(crate) block: String,
 }
 
 /// Create the workspace and open an OpenCode window in a Rex session. The
@@ -114,7 +114,8 @@ pub fn launch(config: &Config, options: &RexOptions) -> Result<RexSeat> {
     if options.wait_secs > 0 {
         let deadline = Instant::now() + Duration::from_secs(options.wait_secs);
         loop {
-            let sessions = sessions_for_block(config, block)?;
+            let sessions = sessions_for_block(config, block)
+                .map_err(|err| Error::message(format!("rookery rex: {err}")))?;
             match sessions.as_slice() {
                 [] => {}
                 [session] => {
@@ -168,7 +169,8 @@ fn target_session(config: &Config, explicit: Option<&str>) -> Result<String> {
     {
         return Ok(block);
     }
-    let claims = read_claims(config)?;
+    let claims =
+        read_claims(config).map_err(|err| Error::message(format!("rookery rex: {err}")))?;
     if let Some(caller) = std::env::var("OPENCODE_SESSION_ID")
         .ok()
         .filter(|value| !value.is_empty())
@@ -204,13 +206,13 @@ fn target_session(config: &Config, explicit: Option<&str>) -> Result<String> {
     }
 }
 
-fn read_claims(config: &Config) -> Result<Vec<Claim>> {
+pub(crate) fn read_claims(config: &Config) -> Result<Vec<Claim>> {
     let entries = match fs::read_dir(&config.rex_seat_dir) {
         Ok(entries) => entries,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(err) => {
             return Err(Error::message(format!(
-                "rookery rex: cannot read {}: {err}",
+                "cannot read {}: {err}",
                 config.rex_seat_dir.display()
             )));
         }
@@ -244,7 +246,7 @@ fn read_claims(config: &Config) -> Result<Vec<Claim>> {
     Ok(claims)
 }
 
-fn sessions_for_block(config: &Config, block: &str) -> Result<Vec<String>> {
+pub(crate) fn sessions_for_block(config: &Config, block: &str) -> Result<Vec<String>> {
     let mut sessions: Vec<String> = read_claims(config)?
         .into_iter()
         .filter(|claim| claim.block == block)
@@ -253,6 +255,97 @@ fn sessions_for_block(config: &Config, block: &str) -> Result<Vec<String>> {
     sessions.sort_unstable();
     sessions.dedup();
     Ok(sessions)
+}
+
+/// The blocks the Rex server still lists. A claim's pid only proves the TUI
+/// process is alive; the server owns whether the pane still exists.
+pub(crate) fn live_blocks(config: &Config) -> Result<Vec<String>> {
+    let output = rex_output(
+        config,
+        &[
+            "--autostart=false",
+            "--timeout",
+            "2s",
+            "block",
+            "ls",
+            "--all",
+            "-q",
+        ],
+    )?;
+    if !output.status.success() {
+        let detail = String::from_utf8_lossy(&output.stderr);
+        return Err(Error::message(format!(
+            "cannot read Rex blocks: {}",
+            detail.trim()
+        )));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_string)
+        .collect())
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct BlockDetails {
+    pub(crate) session: String,
+    pub(crate) window: String,
+}
+
+/// Resolve a live block's session and window. The claim body names only the
+/// block; the server is the authority for the other two ids.
+pub(crate) fn block_details(config: &Config, block: &str) -> Result<BlockDetails> {
+    let output = rex_output(
+        config,
+        &[
+            "--autostart=false",
+            "--timeout",
+            "2s",
+            "block",
+            "inspect",
+            block,
+            "--json",
+        ],
+    )?;
+    if !output.status.success() {
+        let detail = String::from_utf8_lossy(&output.stderr);
+        return Err(Error::message(format!(
+            "cannot inspect Rex block {block}: {}",
+            detail.trim()
+        )));
+    }
+    let value: Value = serde_json::from_slice(&output.stdout)
+        .map_err(|err| Error::message(format!("cannot parse rex block inspect output: {err}")))?;
+    let session = value
+        .get("session_id")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let window = value
+        .pointer("/block/window_id")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    if session.is_empty() || window.is_empty() {
+        return Err(Error::message(format!(
+            "rex block inspect {block} returned no session and window"
+        )));
+    }
+    Ok(BlockDetails { session, window })
+}
+
+fn rex_output(config: &Config, args: &[&str]) -> Result<Output> {
+    Command::new(&config.rex_bin)
+        .args(args)
+        .output()
+        .map_err(|err| {
+            if err.kind() == std::io::ErrorKind::NotFound {
+                Error::message(format!("rex binary not found: {}", config.rex_bin))
+            } else {
+                Error::message(format!("cannot run {}: {err}", config.rex_bin))
+            }
+        })
 }
 
 fn rex_sessions(config: &Config) -> Result<Vec<String>> {

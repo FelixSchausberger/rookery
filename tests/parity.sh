@@ -168,16 +168,9 @@ scenario() {
 	FAKE_PANE_CWD="$ROOKERY_BASE/ws-alpha"
 	export FAKE_PANE_CWD
 	record "$work" "$bin" open alpha
-	(
-		cd "$ROOKERY_BASE/ws-alpha"
-		OPENCODE_SESSION_ID=ses_parity FAKE_AGENT_SESSION=ses_parity \
-			"$bin" seat --json >"$work/stdout" 2>"$work/stderr" || true
-	)
-	{
-		printf '### seat --json\n'
-		cat "$work/stdout"
-		cat "$work/stderr"
-	} >>"$work/transcript"
+	# `seat --json` is not parity-compared either: the Rust resolver is
+	# backend-neutral and adds the Rex fields, while the frozen shell only
+	# knows herdr. tests/tasks.sh owns the seat contract.
 	record "$work" "$bin" task add "Seat task"
 	record "$work" "$bin" herdr --task seat-task --json
 	record "$work" "$bin" ls --counts --refresh

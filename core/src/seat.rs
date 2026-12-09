@@ -3,6 +3,7 @@ use crate::config::Config;
 use crate::error::{Error, Result};
 use crate::jj;
 use crate::lifecycle::approve_envrc;
+use crate::rex;
 use crate::task::Store;
 use crate::util::{now_secs, realpath_m, shell_quote, task_slug, valid_task};
 use serde::Serialize;
@@ -35,6 +36,13 @@ pub struct SeatInfo {
     pub herdr_pane: String,
     pub agent_session: String,
     pub agent_status: String,
+    pub rex_session: String,
+    pub rex_window: String,
+    pub rex_block: String,
+    /// Rex: the pane's TUI has reported its OpenCode session. Herdr: the agent
+    /// is at a prompt (`idle` or `done`).
+    pub ready: bool,
+    /// `rex` or `herdr`; the fields for the other backend are empty.
     pub source: String,
 }
 
@@ -299,15 +307,23 @@ pub fn open(config: &Config, target: &str) -> Result<String> {
     Ok(format!("rookery: opened '{workspace}'"))
 }
 
+/// Resolve the calling seat. A Rex pane and a tool shell of the same session
+/// agree because the block env and the rex-seat claim both name the block; a
+/// herdr host keeps its agent-list match.
 pub fn seat(config: &Config) -> Result<SeatInfo> {
     let session = std::env::var("OPENCODE_SESSION_ID")
         .ok()
-        .filter(|value| !value.is_empty())
-        .ok_or_else(|| {
-            Error::message(
-                "rookery seat: OPENCODE_SESSION_ID is unset; run this from an opencode tool call",
-            )
-        })?;
+        .filter(|value| !value.is_empty());
+    let rex = rex_seat(config, session.as_deref())
+        .map_err(|err| Error::message(format!("rookery seat: {err}")))?;
+    if let Some(rex) = rex {
+        return rex_info(config, rex);
+    }
+    let session = session.ok_or_else(|| {
+        Error::message(
+            "rookery seat: OPENCODE_SESSION_ID is unset; run this from an opencode tool call",
+        )
+    })?;
     let agents = agent_list(&config.herdr_bin)
         .map_err(|err| Error::message(format!("rookery seat: {err}")))?;
     let matches: Vec<&Agent> = agents
@@ -334,14 +350,7 @@ pub fn seat(config: &Config) -> Result<SeatInfo> {
             return Err(Error::message(message));
         }
     };
-    let task = jj::workspace_at_cwd(config)?
-        .ok_or_else(|| Error::message("rookery seat: not inside a registered jj workspace"))?;
-    if task == "default" {
-        return Err(Error::message(
-            "rookery seat: the primary checkout is not a seat",
-        ));
-    }
-    let dir = realpath_m(&jj::ws_root_for(config, &task)?);
+    let (task, dir) = seat_task(config)?;
     Ok(SeatInfo {
         task,
         dir: dir.to_string_lossy().into_owned(),
@@ -350,8 +359,107 @@ pub fn seat(config: &Config) -> Result<SeatInfo> {
         herdr_pane: agent.pane_id.clone(),
         agent_session: session,
         agent_status: agent.agent_status.clone(),
-        source: "agent-session".to_string(),
+        rex_session: String::new(),
+        rex_window: String::new(),
+        rex_block: String::new(),
+        ready: matches!(agent.agent_status.as_str(), "idle" | "done"),
+        source: "herdr".to_string(),
     })
+}
+
+struct RexSeatInfo {
+    session: String,
+    window: String,
+    block: String,
+    agent_session: String,
+}
+
+/// Resolve a Rex seat without writing anything. `REX_BLOCK` is the pane's own
+/// authority; a tool shell has no block env, so its live claim is the bridge.
+fn rex_seat(config: &Config, session: Option<&str>) -> Result<Option<RexSeatInfo>> {
+    if let Some(block) = std::env::var("REX_BLOCK")
+        .ok()
+        .filter(|value| !value.is_empty())
+    {
+        if rex::live_blocks(config)?.iter().any(|live| live == &block) {
+            return resolve_block(config, &block).map(Some);
+        }
+    }
+    let Some(session) = session else {
+        return Ok(None);
+    };
+    let mut blocks: Vec<String> = rex::read_claims(config)?
+        .into_iter()
+        .filter(|claim| claim.session == session)
+        .map(|claim| claim.block)
+        .collect();
+    blocks.sort_unstable();
+    blocks.dedup();
+    if blocks.is_empty() {
+        return Ok(None);
+    }
+    let live = rex::live_blocks(config)?;
+    blocks.retain(|block| live.iter().any(|live| live == block));
+    match blocks.as_slice() {
+        [] => Ok(None),
+        [block] => resolve_block(config, block).map(Some),
+        many => Err(Error::message(format!(
+            "{} live Rex panes claim session {session}; run this from the pane itself",
+            many.len()
+        ))),
+    }
+}
+
+fn resolve_block(config: &Config, block: &str) -> Result<RexSeatInfo> {
+    let details = rex::block_details(config, block)?;
+    let sessions = rex::sessions_for_block(config, block)?;
+    let agent_session = match sessions.as_slice() {
+        [] => String::new(),
+        [session] => session.clone(),
+        many => {
+            return Err(Error::message(format!(
+                "{} OpenCode sessions claim block {block}; inspect it before prompting",
+                many.len()
+            )));
+        }
+    };
+    Ok(RexSeatInfo {
+        session: details.session,
+        window: details.window,
+        block: block.to_string(),
+        agent_session,
+    })
+}
+
+fn rex_info(config: &Config, rex: RexSeatInfo) -> Result<SeatInfo> {
+    let (task, dir) = seat_task(config)?;
+    let ready = !rex.agent_session.is_empty();
+    Ok(SeatInfo {
+        task,
+        dir: dir.to_string_lossy().into_owned(),
+        herdr_workspace: String::new(),
+        herdr_tab: String::new(),
+        herdr_pane: String::new(),
+        agent_session: rex.agent_session,
+        agent_status: String::new(),
+        rex_session: rex.session,
+        rex_window: rex.window,
+        rex_block: rex.block,
+        ready,
+        source: "rex".to_string(),
+    })
+}
+
+fn seat_task(config: &Config) -> Result<(String, PathBuf)> {
+    let task = jj::workspace_at_cwd(config)?
+        .ok_or_else(|| Error::message("rookery seat: not inside a registered jj workspace"))?;
+    if task == "default" {
+        return Err(Error::message(
+            "rookery seat: the primary checkout is not a seat",
+        ));
+    }
+    let dir = realpath_m(&jj::ws_root_for(config, &task)?);
+    Ok((task, dir))
 }
 
 /// Claim the current seat when its description is still the `jj workspace add`
