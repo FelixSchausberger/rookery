@@ -2,7 +2,7 @@
 # Fixture test for the Rookery task layer: the JSON board, the task store and
 # its maintenance paths, cleanup marks, seat focus and task seats. Runs the
 # command on PATH against a throwaway jj repository with a local git origin and
-# a fake herdr; nothing touches the real fleet, cache or base.
+# fake herdr and Rex binaries; nothing touches the real fleet, cache or base.
 set -euo pipefail
 
 fail() {
@@ -35,7 +35,11 @@ log="\${FAKE_HERDR_LOG:-$work/herdr.log}"
 case "\${1:-}" in
   agent)
     [ "\${2:-}" = "list" ] || exit 2
-    printf '{"result":{"agents":[]}}\\n'
+    if [ -n "\${FAKE_AGENT_SESSION:-}" ]; then
+      printf '{"result":{"agents":[{"agent_session":{"value":"%s"},"workspace_id":"w1","tab_id":"w1:t1","pane_id":"w1:p1","agent_status":"idle"}]}}\\n' "\$FAKE_AGENT_SESSION"
+    else
+      printf '{"result":{"agents":[]}}\\n'
+    fi
     ;;
   pane)
     case "\${2:-}" in
@@ -525,7 +529,13 @@ cat >"$work/bin/rex" <<EOF
 set -euo pipefail
 log="\${FAKE_REX_LOG:-$work/rex.log}"
 printf '%s\n' "\$*" >>"\$log"
-if [ "\${1:-}" = "--autostart=false" ]; then shift; fi
+while [ "\${1:-}" = "--autostart=false" ] || [ "\${1:-}" = "--timeout" ]; do
+  if [ "\${1:-}" = "--autostart=false" ]; then
+    shift
+  else
+    shift 2
+  fi
+done
 case "\${1:-}" in
   session)
     [ "\${2:-}" = "ls" ] || exit 2
@@ -544,6 +554,22 @@ case "\${1:-}" in
       mkdir -p "\$ROOKERY_REX_SEAT_DIR"
       printf 'block:%s\n' "\$label" >"\$ROOKERY_REX_SEAT_DIR/ses_rex_test.\${FAKE_REX_CLAIM_PID:-0}"
     fi
+    ;;
+  block)
+    case "\${2:-}" in
+      ls)
+        if [ -n "\${FAKE_REX_BLOCKS:-}" ]; then
+          printf '%s\n' "\$FAKE_REX_BLOCKS"
+        else
+          printf 'block:caller\nblock:rex-task\nblock:rex-task-2\n'
+        fi
+        ;;
+      inspect)
+        printf '{"session_id":"%s","block":{"block_id":"%s","window_id":"%s"}}\n' \
+          "\${FAKE_REX_BLOCK_SESSION:-session:test}" "\${3:-}" "\${FAKE_REX_BLOCK_WINDOW:-window:test}"
+        ;;
+      *) exit 2 ;;
+    esac
     ;;
   *) exit 2 ;;
 esac
@@ -615,6 +641,68 @@ wait "$sleeper" 2>/dev/null || true
 
 if out=$(REX_BIN=/nonexistent rookery rex --task rex-task --json 2>&1); then fail "rex accepted a missing binary"; fi
 printf '%s' "$out" | grep -Fq "rex binary not found" || fail "rex did not report the missing binary: $out"
+
+# --- seat resolution -----------------------------------------------------
+# A lead resolves the same block from a Rex pane (REX_BLOCK) and from a shared-
+# server tool shell (the rex-seat claim). The herdr path stays unchanged for a
+# host that still runs herdr.
+unset REX_BLOCK OPENCODE_SESSION_ID
+printf 'block:caller\n' >"$work/rex-seat/ses_caller.$$"
+
+seat=$(cd "$ROOKERY_BASE/${ws_prefix}rex-task" && OPENCODE_SESSION_ID=ses_caller rookery seat --json)
+[ "$(printf '%s' "$seat" | jq -r '.source')" = "rex" ] || fail "seat did not resolve the Rex claim: $seat"
+[ "$(printf '%s' "$seat" | jq -r '.task')" = "rex-task" ] || fail "seat reported the wrong task: $seat"
+[ "$(printf '%s' "$seat" | jq -r '.rex_block')" = "block:caller" ] || fail "seat reported the wrong block: $seat"
+[ "$(printf '%s' "$seat" | jq -r '.rex_session')" = "session:test" ] || fail "seat reported the wrong session: $seat"
+[ "$(printf '%s' "$seat" | jq -r '.rex_window')" = "window:test" ] || fail "seat reported the wrong window: $seat"
+[ "$(printf '%s' "$seat" | jq -r '.agent_session')" = "ses_caller" ] || fail "seat reported the wrong agent session: $seat"
+[ "$(printf '%s' "$seat" | jq -r '.ready')" = "true" ] || fail "seat did not report ready: $seat"
+[ "$(printf '%s' "$seat" | jq -r '.herdr_pane')" = "" ] || fail "the Rex seat kept a herdr pane: $seat"
+
+# The pane itself has REX_BLOCK and no OPENCODE_SESSION_ID.
+seat=$(cd "$ROOKERY_BASE/${ws_prefix}rex-task" && REX_BLOCK=block:caller rookery seat --json)
+[ "$(printf '%s' "$seat" | jq -r '.source')" = "rex" ] || fail "seat ignored REX_BLOCK: $seat"
+[ "$(printf '%s' "$seat" | jq -r '.rex_block')" = "block:caller" ] || fail "seat reported the wrong block from REX_BLOCK: $seat"
+[ "$(printf '%s' "$seat" | jq -r '.agent_session')" = "ses_caller" ] || fail "seat lost the pane's agent session: $seat"
+
+text=$(cd "$ROOKERY_BASE/${ws_prefix}rex-task" && OPENCODE_SESSION_ID=ses_caller rookery seat)
+printf '%s' "$text" | grep -Fq $'rex-task\tblock:caller\tses_caller\ttrue' || fail "seat text output is wrong: $text"
+
+# A dead TUI pid is not a claim; the lookup falls through to herdr.
+printf 'block:caller\n' >"$work/rex-seat/ses_stale.999999"
+if out=$(cd "$ROOKERY_BASE/${ws_prefix}rex-task" && OPENCODE_SESSION_ID=ses_stale rookery seat --json 2>&1); then
+	fail "seat accepted a claim with a dead pid"
+fi
+printf '%s' "$out" | grep -Fq "no herdr agent reports opencode session ses_stale" || fail "seat did not fall through to herdr: $out"
+
+# A live pid whose block the server no longer lists is not a seat either.
+printf 'block:dead\n' >"$work/rex-seat/ses_dead.$$"
+if out=$(cd "$ROOKERY_BASE/${ws_prefix}rex-task" && OPENCODE_SESSION_ID=ses_dead rookery seat --json 2>&1); then
+	fail "seat accepted a dead block"
+fi
+printf '%s' "$out" | grep -Fq "no herdr agent reports opencode session ses_dead" || fail "seat did not ignore the dead block: $out"
+
+# Two live blocks for one session refuse rather than guess.
+sleep 30 &
+two=$!
+printf 'block:caller\n' >"$work/rex-seat/ses_two.$$"
+printf 'block:rex-task\n' >"$work/rex-seat/ses_two.$two"
+if out=$(cd "$ROOKERY_BASE/${ws_prefix}rex-task" && OPENCODE_SESSION_ID=ses_two rookery seat --json 2>&1); then
+	fail "seat guessed between two live blocks"
+fi
+printf '%s' "$out" | grep -Fq "2 live Rex panes claim session ses_two" || fail "seat did not refuse the ambiguous claim: $out"
+kill "$two" 2>/dev/null || true
+wait "$two" 2>/dev/null || true
+
+# The herdr path is unchanged for a host that still runs herdr.
+seat=$(cd "$ROOKERY_BASE/${ws_prefix}rex-task" && OPENCODE_SESSION_ID=ses_herdr FAKE_AGENT_SESSION=ses_herdr rookery seat --json)
+[ "$(printf '%s' "$seat" | jq -r '.source')" = "herdr" ] || fail "seat lost the herdr path: $seat"
+[ "$(printf '%s' "$seat" | jq -r '.herdr_workspace')" = "w1" ] || fail "seat lost the herdr workspace: $seat"
+[ "$(printf '%s' "$seat" | jq -r '.herdr_tab')" = "w1:t1" ] || fail "seat lost the herdr tab: $seat"
+[ "$(printf '%s' "$seat" | jq -r '.herdr_pane')" = "w1:p1" ] || fail "seat lost the herdr pane: $seat"
+[ "$(printf '%s' "$seat" | jq -r '.agent_session')" = "ses_herdr" ] || fail "seat lost the herdr session: $seat"
+[ "$(printf '%s' "$seat" | jq -r '.ready')" = "true" ] || fail "seat did not report the herdr idle state as ready: $seat"
+[ "$(printf '%s' "$seat" | jq -r '.rex_block')" = "" ] || fail "the herdr seat grew a Rex block: $seat"
 
 # --- audit ---------------------------------------------------------------
 jj workspace add "$ROOKERY_BASE/${ws_prefix}audit-stray" --name audit-stray -r main@origin -m "audit-stray: started from main@origin" >/dev/null 2>&1

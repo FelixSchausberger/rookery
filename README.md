@@ -22,8 +22,9 @@ Manager module.
   launch, git
 - jj 0.38 or newer (`rookery` uses the `root` field of `jj workspace list`)
 - direnv for the `.envrc` approval on a new workspace
-- herdr and OpenCode for `rookery herdr`, `rookery seat`, and `rookery title`
-- Rex and its rex-seat TUI plugin for `rookery rex` (`REX_BIN` names the CLI)
+- herdr and OpenCode for `rookery herdr`, `rookery open`, and `rookery title`
+- Rex and its rex-seat TUI plugin for `rookery rex` and the Rex branch of
+  `rookery seat` (`REX_BIN` names the CLI)
 
 ## Install
 
@@ -69,7 +70,7 @@ and `cargo build --release -p rookery-tui`. The v0.4.0 shell remains as
 | `rookery herdr [--json] [--no-focus] [--wait] [--task ID] [<task>]`                | create a workspace in a new herdr tab and start OpenCode                                   |
 | `rookery rex [--json] [--no-focus] [--session ID] [--wait] [--task ID] [<task>]`   | create a workspace in a new Rex window and start OpenCode                                  |
 | `rookery tab <task>`                                                               | create a workspace in a new zellij tab                                                     |
-| `rookery seat [--json]`                                                            | print the calling agent's herdr workspace, tab, and pane                                   |
+| `rookery seat [--json]`                                                            | print the calling agent's Rex block or herdr workspace, tab, and pane                      |
 | `rookery title <text...>`                                                          | claim the current seat: describe, rename the workspace and tab                             |
 | `rookery ls [--counts\|--board\|--json] [--refresh]`                               | classify every workspace                                                                   |
 | `rookery ls --tasks [--json] [--refresh]`                                          | the task-first lanes over the task tree, with roles and facts                              |
@@ -252,6 +253,15 @@ only after the new pane's TUI reports its OpenCode session through the same
 claim, so the caller can prompt it immediately; the block id is the command's
 output. The launcher never needs the Rex client's `init.lua`, and
 `rookery herdr` remains the fallback.
+
+`rookery seat` resolves the caller through the same evidence: a live
+`REX_BLOCK`, or the caller's rex-seat claim, selects the Rex block first;
+otherwise the herdr agent list is matched by `OPENCODE_SESSION_ID`. The JSON
+carries `source` (`rex` or `herdr`), `rex_block`, `rex_session`,
+`rex_window`, `ready`, and the herdr ids when the source is herdr. The plain
+output is one tab-separated line: `task`, then the herdr tab, pane and agent
+status for a herdr seat, or the Rex block, agent session and readiness for a
+Rex seat.
 
 ## Audit
 
@@ -458,8 +468,8 @@ Version 0.2.0 renames the project from `ocws` to Rookery. The command `ocws`
 stays installed as an alias to `rookery`, and the `OCWS_*` environment names
 stay readable as fallbacks. The base directory default remains
 `$XDG_DATA_HOME/ocws` and existing workspace directories, wait markers, the
-`ls --counts` order, and the `seat --json` fields are unchanged, so an existing
-fleet keeps classifying and reclaiming as before.
+`ls --counts` order, and the original `seat --json` fields are still present, so
+an existing fleet keeps classifying and reclaiming as before.
 
 ## Development
 
