@@ -76,6 +76,7 @@ and `cargo build --release -p rookery-tui`. The v0.4.0 shell remains as
 | `rookery ls --tasks [--json] [--refresh]`                                          | the task-first lanes over the task tree, with roles and facts                              |
 | `rookery audit [--json]`                                                           | derive the stray, blocked, silent and stale exceptions without writing                     |
 | `rookery why <task>`                                                               | explain each cleanup-gate condition for a root task                                        |
+| `rookery review <task>`                                                            | print the read-only review handoff: PRs, reports and workspace commands                    |
 | `rookery task add [--id ID] [--parent ID] [--notes TEXT] <title...>`               | create a backlog task or a child of an existing task                                       |
 | `rookery task parent [--clear] <child> [<parent>]`                                 | set or clear a task's parent                                                               |
 | `rookery task assign [--move] <task> <workspace>`                                  | group an existing workspace under a task                                                   |
@@ -179,6 +180,13 @@ every recorded PR state, every report path, each child's status, and each
 workspace's wait, live process and jj state. The failed lines are exactly the
 `cleanup_blockers` from `ls --tasks --json`, because both come from one derived
 pass. A worker has no gate of its own; the command names its root.
+
+`rookery review <task>` is the read-only handoff: the task tree's statuses,
+recorded PRs and states, report paths, and each workspace's state and next
+commands (`jj log -r <change>`, `jj diff --stat -r <change>`, `jjpush` for
+unpushed work, `gh pr view` for an in-flight PR). It never pushes, merges or
+rewrites; the lead or the person runs the printed command. A caller inside a
+grouped workspace is refused, as `task done` refuses a worker.
 
 The task-first lanes are derived per root task, never stored:
 
