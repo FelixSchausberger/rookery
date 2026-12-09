@@ -714,6 +714,19 @@ fn detail_lines(app: &App, width: usize) -> Vec<Line<'static>> {
             ));
         }
     }
+    if let Some(workspace) = &app.graph_for {
+        lines.push(Line::styled(
+            truncate(&format!("graph {workspace}"), width),
+            title_style(),
+        ));
+        if let Some(error) = &app.graph_error {
+            lines.push(Line::styled(truncate(error, width), dim_style()));
+        } else {
+            for line in &app.graph {
+                lines.push(Line::styled(truncate(line, width), dim_style()));
+            }
+        }
+    }
     lines
 }
 
@@ -1223,6 +1236,19 @@ mod tests {
         press(&mut app, KeyCode::Char('j'));
         let child = render_text(&mut app, 160, 50);
         assert!(child.contains("child of lead"));
+    }
+
+    #[test]
+    fn detail_renders_the_selected_workspace_graph() {
+        let mut app = App::new_at(tree_board(), NOW);
+        press(&mut app, KeyCode::Char('l'));
+        press(&mut app, KeyCode::Char('i'));
+        app.cursor.child = Some(0);
+        app.graph_for = Some("ws-lead".into());
+        app.graph = vec!["@  1234  lead: work".into()];
+        let text = render_text(&mut app, 160, 50);
+        assert!(text.contains("graph ws-lead"));
+        assert!(text.contains("@  1234  lead: work"));
     }
 
     #[test]

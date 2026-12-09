@@ -90,6 +90,11 @@ pub struct App {
     pub now: i64,
     pub clock: i64,
     pub detail: bool,
+    /// The read-only jj graph for the selected workspace; `graph_for` is the
+    /// workspace the lines belong to and the fetch cache key.
+    pub graph: Vec<String>,
+    pub graph_error: Option<String>,
+    pub graph_for: Option<String>,
     pub help_scroll: usize,
     pub filter: Filter,
     pub query: String,

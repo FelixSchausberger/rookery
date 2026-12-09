@@ -591,6 +591,25 @@ pub fn work_lines(config: &Config, name: &str) -> Result<String> {
     )
 }
 
+/// The read-only graph of a workspace's working-copy commit and its parents.
+/// The TUI renders the lines; the call never snapshots the workspace.
+pub fn log_graph(dir: &Path) -> Result<String> {
+    stdout_in(
+        Some(dir),
+        &[
+            "log",
+            "--color=never",
+            "-r",
+            "@ | parents(@)",
+            "--limit",
+            "8",
+            "-T",
+            "separate(\" \", commit_id.short(), if(conflict, \"CONFLICT\", \"\"), description.first_line()) ++ \"\\n\"",
+        ],
+        true,
+    )
+}
+
 pub fn file_show(cwd: &Path, trunk: &str, path: &str) -> Result<Vec<u8>> {
     let output = run_in(Some(cwd), &["file", "show", "-r", trunk, path], true)?;
     if !output.status.success() {
