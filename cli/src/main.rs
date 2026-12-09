@@ -4,6 +4,7 @@ use rookery_core::board::Board;
 use rookery_core::config::Config;
 use rookery_core::error::{Error, Result};
 use rookery_core::lifecycle::{self, Launch, Line};
+use rookery_core::review;
 use rookery_core::rex::{self, RexOptions};
 use rookery_core::seat::{self, HerdrOptions};
 use rookery_core::task::{Store, Task};
@@ -26,6 +27,7 @@ Usage:
   rookery ls --tasks [--json] [--refresh]  task-first lanes with roles and facts
   rookery audit [--json]                   derived stray/blocked/silent/stale exceptions
   rookery why <task>                       explain the cleanup gate for a root task
+  rookery review <task>                    read-only handoff: PRs, reports, workspace commands
   rookery task add [--id ID] [--parent ID] [--notes TEXT] <title...>
   rookery task parent [--clear] <child> [<parent>]
   rookery task assign [--move] <task> <workspace>
@@ -156,6 +158,8 @@ enum Cmd {
     },
     /// Explain the cleanup gate for a root task.
     Why { task: String },
+    /// Print the read-only review handoff for a task.
+    Review { task: String },
     /// Group workspaces under a stable task id.
     Task {
         #[command(subcommand)]
@@ -484,6 +488,10 @@ fn run(cli: Cli) -> Result<()> {
                     condition.label
                 );
             }
+            Ok(())
+        }
+        Cmd::Review { task } => {
+            print!("{}", review::review(&config, &task)?);
             Ok(())
         }
         Cmd::Task { command } => run_task(&config, command),

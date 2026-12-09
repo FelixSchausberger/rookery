@@ -491,6 +491,55 @@ rookery task archive why-parent >/dev/null
 if out=$(rookery why missing-task 2>&1); then fail "why explained a missing task"; fi
 printf '%s' "$out" | grep -Fq "no visible task named 'missing-task'" || fail "why did not report the missing task: $out"
 
+# --- review handoff ------------------------------------------------------
+# A root with two workers: one merged PR with a report, one open PR with
+# unpushed work. `review` prints the facts and the next command, never runs it.
+rookery task add --id review-root "Review root" >/dev/null
+rookery task add --id review-a --parent review-root "Review A" >/dev/null
+rookery task add --id review-b --parent review-root "Review B" >/dev/null
+jj workspace add "$ROOKERY_BASE/${ws_prefix}review-a" --name review-a -r main@origin -m "review-a: started from main@origin" >/dev/null 2>&1
+jj workspace add "$ROOKERY_BASE/${ws_prefix}review-b" --name review-b -r main@origin -m "review-b: started from main@origin" >/dev/null 2>&1
+(
+	cd "$ROOKERY_BASE/${ws_prefix}review-b"
+	echo work >review.txt
+	jj describe -m "review-b: work" >/dev/null 2>&1
+)
+rookery task assign review-a review-a >/dev/null
+rookery task assign review-b review-b >/dev/null
+printf 'a\n' >"$work/reports/review-a.md"
+rookery task fact review-a --pr https://example.invalid/pr/a --pr-state merged --report "$work/reports/review-a.md" >/dev/null
+rookery task fact review-b --pr https://example.invalid/pr/b --pr-state open >/dev/null
+before=$(sha256sum "$ROOKERY_BASE/tasks.json")
+review=$(rookery review review-root)
+after=$(sha256sum "$ROOKERY_BASE/tasks.json")
+[ "$before" = "$after" ] || fail "review wrote the task store"
+printf '%s' "$review" | grep -Fq "worker review-a" || fail "review missed worker a: $review"
+printf '%s' "$review" | grep -Fq "worker review-b" || fail "review missed worker b: $review"
+printf '%s' "$review" | grep -Fq "pr https://example.invalid/pr/a (merged)" || fail "review missed the merged PR: $review"
+printf '%s' "$review" | grep -Fq "pr https://example.invalid/pr/b (open)" || fail "review missed the open PR: $review"
+printf '%s' "$review" | grep -Fq "report $work/reports/review-a.md (present)" || fail "review missed the report: $review"
+printf '%s' "$review" | grep -Fq "cd $ROOKERY_BASE/${ws_prefix}review-b && jjpush" || fail "review missed the landing command: $review"
+printf '%s' "$review" | grep -Fq "gh pr view https://example.invalid/pr/b" || fail "review missed the PR view command: $review"
+printf '%s' "$review" | grep -Fq "jj log -r " || fail "review missed the jj log command: $review"
+printf '%s' "$review" | grep -Fq "jj diff --stat -r " || fail "review missed the diff command: $review"
+
+# A worker cannot hand off the task; the lead or the person runs it.
+if out=$(cd "$ROOKERY_BASE/${ws_prefix}review-a" && rookery review review-root 2>&1); then
+	fail "review accepted a grouped caller"
+fi
+printf '%s' "$out" | grep -Fq "grouped under 'review-root'" || fail "review did not refuse the worker: $out"
+
+# A child review names its root.
+review=$(rookery review review-a)
+printf '%s' "$review" | grep -Fq "worker of review-root" || fail "child review lost its root: $review"
+
+# Clean up the fixture so the audit and lane assertions stay about their own.
+rookery rm --force review-a >/dev/null
+rookery rm --force review-b >/dev/null
+rookery task archive review-a >/dev/null
+rookery task archive review-b >/dev/null
+rookery task archive review-root >/dev/null
+
 # --- the lead seat -------------------------------------------------------
 jj workspace add "$ROOKERY_BASE/${ws_prefix}lead-seat" --name lead-seat -r main@origin -m "lead-seat: started from main@origin" >/dev/null 2>&1
 jj workspace add "$ROOKERY_BASE/${ws_prefix}lead-worker" --name lead-worker -r main@origin -m "lead-worker: started from main@origin" >/dev/null 2>&1

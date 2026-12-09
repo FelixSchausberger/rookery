@@ -9,6 +9,7 @@ pub mod error;
 pub mod jj;
 pub mod lifecycle;
 pub mod ops;
+pub mod review;
 pub mod rex;
 pub mod seat;
 pub mod session;
