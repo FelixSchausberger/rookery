@@ -328,8 +328,10 @@ never occupies a lane of its own.
   filter or closes the detail pane, and `q` quits.
 - The detail pane shows the selected task's parent, children, notes and
   timestamps and each workspace's state, hold, session, wait, clean marker and
-  path. It is a right pane at 143 columns, a bottom pane at 70x24, and a footer
-  hint when neither fits.
+  path. A selected workspace row also renders its read-only `jj log` graph
+  (working-copy commit and parents, compact ids and descriptions) below the
+  facts. It is a right pane at 143 columns, a bottom pane at 70x24, and a
+  footer hint when neither fits.
 - `/` matches titles, ids, notes, workspace names, descriptions and session
   titles. `f` cycles all, attention, live, unpushed and reclaimable; `o`
   cycles attention, title and updated. `Esc` restores the selection from before

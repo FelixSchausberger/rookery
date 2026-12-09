@@ -69,6 +69,7 @@ fn run(
                 Err(err) => app.set_load_error(err),
             }
         }
+        refresh_graph(app, backend.as_ref());
 
         if !event::poll(Duration::from_millis(200))? {
             continue;
@@ -80,11 +81,15 @@ fn run(
             continue;
         }
         let Some(action) = app.handle_key(key) else {
+            refresh_graph(app, backend.as_ref());
             continue;
         };
         match action {
             Action::Quit => return Ok(()),
-            Action::Refresh => request_refresh(&request_tx),
+            Action::Refresh => {
+                app.graph_for = None;
+                request_refresh(&request_tx);
+            }
             action => {
                 let result = match &action {
                     Action::Open(target) => backend.open(target),
@@ -107,12 +112,14 @@ fn run(
                         } else {
                             app.set_status(format!("{label} {detail}"));
                         }
+                        app.graph_for = None;
                         request_refresh(&request_tx);
                     }
                     Err(err) => app.set_error(err),
                 }
             }
         }
+        refresh_graph(app, backend.as_ref());
     }
 }
 
@@ -140,6 +147,38 @@ fn request_refresh(requests: &mpsc::Sender<()>) {
     let _ = requests.send(());
 }
 
+/// Fetch the graph for the workspace row the detail pane is showing. The
+/// result is cached by workspace name, so moving the cursor does not repeat
+/// the jj call until the selection changes.
+fn refresh_graph(app: &mut App, backend: &dyn Backend) {
+    let workspace = if app.detail {
+        app.selected_child()
+            .map(|workspace| workspace.workspace.clone())
+    } else {
+        None
+    };
+    let Some(workspace) = workspace else {
+        app.graph.clear();
+        app.graph_error = None;
+        app.graph_for = None;
+        return;
+    };
+    if app.graph_for.as_deref() == Some(&workspace) {
+        return;
+    }
+    app.graph_for = Some(workspace.clone());
+    match backend.graph(&workspace) {
+        Ok(lines) => {
+            app.graph = lines;
+            app.graph_error = None;
+        }
+        Err(err) => {
+            app.graph.clear();
+            app.graph_error = Some(err);
+        }
+    }
+}
+
 /// A panic while the terminal is in raw mode would leave the pane unusable;
 /// restore it before the original hook prints the panic.
 fn install_panic_hook() {
@@ -164,6 +203,10 @@ mod tests {
         fn load(&self) -> Result<Board, String> {
             self.loads.fetch_add(1, Ordering::SeqCst);
             Ok(Board::default())
+        }
+
+        fn graph(&self, _workspace: &str) -> Result<Vec<String>, String> {
+            unreachable!()
         }
 
         fn open(&self, _target: &str) -> Result<String, String> {

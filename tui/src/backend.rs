@@ -3,11 +3,12 @@
 use crate::model::Board;
 use rookery_core::config::Config;
 use rookery_core::seat::HerdrOptions;
-use rookery_core::{board::Board as CoreBoard, lifecycle, ops, seat};
+use rookery_core::{board::Board as CoreBoard, jj, lifecycle, ops, seat};
 use std::sync::OnceLock;
 
 pub trait Backend: Send + Sync {
     fn load(&self) -> Result<Board, String>;
+    fn graph(&self, workspace: &str) -> Result<Vec<String>, String>;
     fn open(&self, target: &str) -> Result<String, String>;
     fn mark_task(&self, task: &str) -> Result<String, String>;
     fn mark_workspace(&self, workspace: &str) -> Result<String, String>;
@@ -40,6 +41,13 @@ impl CoreBackend {
 impl Backend for CoreBackend {
     fn load(&self) -> Result<Board, String> {
         CoreBoard::load(&self.config()?, false, true).map_err(|err| err.to_string())
+    }
+
+    fn graph(&self, workspace: &str) -> Result<Vec<String>, String> {
+        let config = self.config()?;
+        let dir = jj::ws_root_for(&config, workspace).map_err(|err| err.to_string())?;
+        let text = jj::log_graph(&dir).map_err(|err| err.to_string())?;
+        Ok(text.lines().map(str::to_string).collect())
     }
 
     fn open(&self, target: &str) -> Result<String, String> {
