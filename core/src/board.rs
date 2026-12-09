@@ -562,6 +562,28 @@ impl Board {
         }
         lanes
     }
+
+    /// Explain the cleanup gate for a visible root task. A child has no gate
+    /// of its own; the error names its root.
+    pub fn cleanup_explanation(&self, task: &str, base: &Path) -> Result<CleanupGate> {
+        let roots = self.task_roots();
+        if let Some(view) = roots.iter().find(|view| view.id.as_deref() == Some(task)) {
+            return Ok(cleanup_gate(view, base));
+        }
+        if let Some(root) = roots.iter().find(|view| {
+            view.children
+                .iter()
+                .any(|child| child.id.as_deref() == Some(task))
+        }) {
+            let root = root.id.as_deref().unwrap_or("?");
+            return Err(Error::message(format!(
+                "rookery why: '{task}' is a worker of '{root}'; run 'rookery why {root}'"
+            )));
+        }
+        Err(Error::message(format!(
+            "rookery why: no visible task named '{task}'"
+        )))
+    }
 }
 
 /// A task is a root when it has no parent, a missing or archived parent, a
@@ -597,25 +619,40 @@ fn subtree_rows(view: &TaskView) -> Vec<WorkspaceRow> {
     rows
 }
 
+/// One check behind the cleanup gate: the stable label a person reads and
+/// whether the check passed. A failed label is one of the `cleanup_blockers`
+/// strings, so the explanation and the flag cannot drift.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GateCondition {
+    pub ok: bool,
+    pub label: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CleanupGate {
+    pub eligible: bool,
+    pub conditions: Vec<GateCondition>,
+}
+
 /// The cleanup gate for one root card. It is derived, never stored: the
 /// lifecycle is the lead's, the workspace states and process holds are jj's
 /// and the board's, and the PR and report facts are the ones the lead
 /// recorded. Every refusal names its reason so a person can act on it.
-fn cleanup_status(view: &TaskView, base: &Path) -> (bool, Vec<String>) {
-    let mut blockers = Vec::new();
-    if view.status != DONE {
-        blockers.push(format!("status {}", view.status));
-    }
+fn cleanup_gate(view: &TaskView, base: &Path) -> CleanupGate {
+    let mut conditions = vec![GateCondition {
+        ok: view.status == DONE,
+        label: format!("status {}", view.status),
+    }];
     let mut tasks = vec![view];
     tasks.extend(view.children.iter());
     for task in &tasks {
         let id = task.id.as_deref().unwrap_or("workspace");
         if task.pr.is_some() {
-            match task.pr_state.as_deref() {
-                Some("merged") | Some("closed") => {}
-                Some(state) => blockers.push(format!("pr {state} ({id})")),
-                None => blockers.push(format!("pr unknown ({id})")),
-            }
+            let state = task.pr_state.as_deref().unwrap_or("unknown");
+            conditions.push(GateCondition {
+                ok: matches!(state, "merged" | "closed"),
+                label: format!("pr {state} ({id})"),
+            });
         }
         if let Some(report) = &task.report {
             let path = Path::new(report);
@@ -624,39 +661,80 @@ fn cleanup_status(view: &TaskView, base: &Path) -> (bool, Vec<String>) {
             } else {
                 base.join(path)
             };
-            if !path.is_file() {
-                blockers.push(format!("report missing ({})", path.display()));
-            }
+            let exists = path.is_file();
+            conditions.push(GateCondition {
+                ok: exists,
+                label: if exists {
+                    format!("report present ({})", path.display())
+                } else {
+                    format!("report missing ({})", path.display())
+                },
+            });
         }
     }
     for child in &view.children {
-        if child.status != DONE {
-            blockers.push(format!(
+        conditions.push(GateCondition {
+            ok: child.status == DONE,
+            label: format!(
                 "child {} {}",
                 child.id.as_deref().unwrap_or("workspace"),
                 child.status
-            ));
-        }
+            ),
+        });
     }
     for row in subtree_rows(view) {
-        if let Some(wait) = &row.wait {
-            blockers.push(format!("wait {} ({})", row.workspace, wait.reason));
-        }
-        if row.hold == Hold::Live {
-            blockers.push(format!("live {}", row.workspace));
-        }
-        if !matches!(row.state, State::Empty | State::Merged) {
-            blockers.push(format!("{} {}", row.state.as_str(), row.workspace));
-        }
+        conditions.push(match &row.wait {
+            Some(wait) => GateCondition {
+                ok: false,
+                label: format!("wait {} ({})", row.workspace, wait.reason),
+            },
+            None => GateCondition {
+                ok: true,
+                label: format!("no wait {}", row.workspace),
+            },
+        });
+        conditions.push(GateCondition {
+            ok: row.hold != Hold::Live,
+            label: if row.hold == Hold::Live {
+                format!("live {}", row.workspace)
+            } else {
+                format!("not live {}", row.workspace)
+            },
+        });
+        conditions.push(GateCondition {
+            ok: matches!(row.state, State::Empty | State::Merged),
+            label: format!("{} {}", row.state.as_str(), row.workspace),
+        });
     }
+    // A NeedsYou lane always has a wait or conflict blocker above, so this is
+    // a guard rather than a second opinion. Keep the string for the contract.
     if derive_task_lane(view) == TaskLane::NeedsYou
-        && !blockers
-            .iter()
-            .any(|blocker| blocker.starts_with("wait ") || blocker.starts_with("conflict "))
+        && !conditions.iter().any(|condition| {
+            !condition.ok
+                && (condition.label.starts_with("wait ")
+                    || condition.label.starts_with("conflict "))
+        })
     {
-        blockers.push("needs_you".to_string());
+        conditions.push(GateCondition {
+            ok: false,
+            label: "needs_you".to_string(),
+        });
     }
-    (blockers.is_empty(), blockers)
+    CleanupGate {
+        eligible: conditions.iter().all(|condition| condition.ok),
+        conditions,
+    }
+}
+
+fn cleanup_status(view: &TaskView, base: &Path) -> (bool, Vec<String>) {
+    let gate = cleanup_gate(view, base);
+    let blockers = gate
+        .conditions
+        .iter()
+        .filter(|condition| !condition.ok)
+        .map(|condition| condition.label.clone())
+        .collect();
+    (gate.eligible, blockers)
 }
 
 fn append_section(out: &mut String, heading: &str, rows: &[String]) {
