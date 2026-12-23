@@ -650,7 +650,9 @@ fn cleanup_gate(view: &TaskView, base: &Path) -> CleanupGate {
         if task.pr.is_some() {
             let state = task.pr_state.as_deref().unwrap_or("unknown");
             conditions.push(GateCondition {
-                ok: matches!(state, "merged" | "closed"),
+                // Only a verified MERGED PR releases the cleanup gate. A closed,
+                // open, unknown or missing state keeps the work for a person.
+                ok: state == "merged",
                 label: format!("pr {state} ({id})"),
             });
         }
@@ -1893,6 +1895,22 @@ mod tests {
             blockers
                 .iter()
                 .any(|blocker| blocker.starts_with("pr open"))
+        );
+        pr.pr_state = Some("unknown".to_string());
+        let (ok, blockers) = cleanup_status(&pr, Path::new("."));
+        assert!(!ok);
+        assert!(
+            blockers
+                .iter()
+                .any(|blocker| blocker.starts_with("pr unknown"))
+        );
+        pr.pr_state = Some("closed".to_string());
+        let (ok, blockers) = cleanup_status(&pr, Path::new("."));
+        assert!(!ok);
+        assert!(
+            blockers
+                .iter()
+                .any(|blocker| blocker.starts_with("pr closed"))
         );
         pr.pr_state = Some("merged".to_string());
         assert_eq!(cleanup_status(&pr, Path::new(".")), (true, Vec::new()));

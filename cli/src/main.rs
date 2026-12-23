@@ -8,7 +8,7 @@ use rookery_core::review;
 use rookery_core::rex::{self, RexOptions};
 use rookery_core::seat::{self, HerdrOptions};
 use rookery_core::task::{Store, Task};
-use rookery_core::util::{now_secs, xdg_cache};
+use rookery_core::util::{now_secs, realpath_m, xdg_cache};
 use serde::Serialize;
 use std::collections::HashSet;
 use std::io::{IsTerminal, Write};
@@ -19,6 +19,7 @@ const USAGE: &str = "\
 Usage:
   rookery <task> [-- <opencode args>...]   create a workspace and run opencode there
   rookery tab <task> [-- <opencode args>]  create a workspace in a new zellij tab
+  rookery create <workspace> [--json]      create a workspace without starting an agent
   rookery herdr [--json] [--no-focus] [--workspace ID] [--wait[=SECONDS]] [--task ID] [<task>] [-- <opencode args>]
   rookery rex [--json] [--no-focus] [--session ID] [--wait[=SECONDS]] [--task ID] [<task>] [-- <opencode args>]
   rookery seat [--json]
@@ -28,7 +29,7 @@ Usage:
   rookery audit [--json]                   derived stray/blocked/silent/stale exceptions
   rookery why <task>                       explain the cleanup gate for a root task
   rookery review <task>                    read-only handoff: PRs, reports, workspace commands
-  rookery task add [--id ID] [--parent ID] [--notes TEXT] <title...>
+  rookery task add [--json] [--id ID] [--parent ID] [--notes TEXT] <title...>
   rookery task parent [--clear] <child> [<parent>]
   rookery task assign [--move] <task> <workspace>
   rookery task list [--json]
@@ -76,6 +77,12 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
+    /// Create a workspace without launching an agent.
+    Create {
+        workspace: String,
+        #[arg(long)]
+        json: bool,
+    },
     /// Create a workspace in a new zellij tab.
     Tab {
         #[arg(required = true)]
@@ -217,6 +224,8 @@ enum Cmd {
 enum TaskCmd {
     Add {
         #[arg(long)]
+        json: bool,
+        #[arg(long)]
         id: Option<String>,
         #[arg(long)]
         parent: Option<String>,
@@ -310,14 +319,35 @@ fn run(cli: Cli) -> Result<()> {
     let config = Config::load(cli.v2)?;
     let mut warnings: Vec<String> = Vec::new();
     match cli.command.expect("checked above") {
+        Cmd::Create { workspace, json } => {
+            let launch =
+                lifecycle::create(&config, &workspace, &[], false, false, json, &mut warnings);
+            print_warnings(&warnings);
+            let launch = launch?;
+            let dir = realpath_m(&launch.dir);
+            if json {
+                print_json(&CreateJson {
+                    workspace: &workspace,
+                    dir: dir.to_string_lossy().into_owned(),
+                })?;
+            } else {
+                println!(
+                    "rookery: workspace '{workspace}' created at {}",
+                    dir.display()
+                );
+            }
+            Ok(())
+        }
         Cmd::Tab { task, extra } => {
-            let launch = lifecycle::create(&config, &task, &extra, true, true, &mut warnings)?;
+            let launch =
+                lifecycle::create(&config, &task, &extra, true, true, false, &mut warnings)?;
             print_warnings(&warnings);
             launch_process(launch)
         }
         Cmd::External(args) => {
             let (task, extra) = external_args(&args)?;
-            let launch = lifecycle::create(&config, &task, &extra, false, true, &mut warnings)?;
+            let launch =
+                lifecycle::create(&config, &task, &extra, false, true, false, &mut warnings)?;
             print_warnings(&warnings);
             launch_process(launch)
         }
@@ -571,6 +601,7 @@ fn run_task(config: &Config, command: TaskCmd) -> Result<()> {
     let store = Store::new(&config.base);
     match command {
         TaskCmd::Add {
+            json,
             id,
             parent,
             notes,
@@ -584,7 +615,14 @@ fn run_task(config: &Config, command: TaskCmd) -> Result<()> {
                 notes.as_deref().unwrap_or(""),
                 parent.as_deref(),
             )?;
-            println!("rookery: task '{id}' added ({title})");
+            if json {
+                print_json(&TaskAddedJson {
+                    id: &id,
+                    parent: parent.as_deref(),
+                })?;
+            } else {
+                println!("rookery: task '{id}' added ({title})");
+            }
             Ok(())
         }
         TaskCmd::Parent {
@@ -782,6 +820,18 @@ fn print_lines(lines: &[Line]) {
             println!("{}", line.text);
         }
     }
+}
+
+#[derive(Serialize)]
+struct CreateJson<'a> {
+    workspace: &'a str,
+    dir: String,
+}
+
+#[derive(Serialize)]
+struct TaskAddedJson<'a> {
+    id: &'a str,
+    parent: Option<&'a str>,
 }
 
 fn print_warnings(warnings: &[String]) {

@@ -66,7 +66,15 @@ pub fn launch(config: &Config, options: &RexOptions) -> Result<RexSeat> {
         (dir, config.agent_bin.clone(), options.extra.clone())
     } else {
         let mut warnings = Vec::new();
-        let launch = lifecycle::create(config, &task, &options.extra, false, false, &mut warnings)?;
+        let launch = lifecycle::create(
+            config,
+            &task,
+            &options.extra,
+            false,
+            false,
+            false,
+            &mut warnings,
+        )?;
         if let Some(task_id) = &options.task_id {
             let store = Store::new(&config.base);
             // `--task` is explicit: a caller's inherited ROOKERY_TASK_ASSIGN

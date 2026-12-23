@@ -75,6 +75,7 @@ pub fn create(
     extra: &[String],
     new_tab: bool,
     rename_seat: bool,
+    quiet: bool,
     warnings: &mut Vec<String>,
 ) -> Result<Launch> {
     require_valid(task)?;
@@ -103,12 +104,17 @@ pub fn create(
         task,
         &dir,
         &config.hooks.pre_create,
+        quiet,
         warnings,
     );
     if !config.no_maint {
         jj::fetch();
     }
-    jj::add(&dir, task, &config.trunk)?;
+    if quiet {
+        jj::add_quiet(&dir, task, &config.trunk)?;
+    } else {
+        jj::add(&dir, task, &config.trunk)?;
+    }
 
     if let Some(assign) = &config.task_assign {
         let store = Store::new(&config.base);
@@ -125,9 +131,10 @@ pub fn create(
         task,
         &dir,
         &config.hooks.post_create,
+        quiet,
         warnings,
     );
-    approve_envrc(config, &dir);
+    approve_envrc_mode(config, &dir, quiet);
     // A Rex window carries its own label and must not rename the herdr tab
     // that happens to host the caller's tool shell.
     if rename_seat {
@@ -258,6 +265,7 @@ pub fn rip_workspace(config: &Config, task: &str, warnings: &mut Vec<String>) ->
         task,
         &dir,
         &config.hooks.pre_delete,
+        false,
         warnings,
     );
     let wait = config.wait_marker(task);
@@ -298,6 +306,7 @@ pub fn rip_workspace(config: &Config, task: &str, warnings: &mut Vec<String>) ->
         task,
         &dir,
         &config.hooks.post_delete,
+        false,
         warnings,
     );
     Ok(())
@@ -1027,12 +1036,14 @@ fn run_hook(
     task: &str,
     dir: &Path,
     command: &str,
+    quiet: bool,
     warnings: &mut Vec<String>,
 ) {
     if command.is_empty() {
         return;
     }
-    let status = Command::new("bash")
+    let mut child = Command::new("bash");
+    child
         .arg("-c")
         .arg(command)
         .env("ROOKERY_TASK", task)
@@ -1042,15 +1053,29 @@ fn run_hook(
         .env("OCWS_TASK", task)
         .env("OCWS_DIR", dir)
         .env("OCWS_ROOT", &config.root)
-        .env("OCWS_BASE", &config.base)
-        .status();
-    match status {
-        Ok(status) if status.success() => {}
-        _ => warnings.push(format!("rookery: '{name}' hook failed")),
+        .env("OCWS_BASE", &config.base);
+    let ok = if quiet {
+        match child.output() {
+            Ok(output) => {
+                if !output.stdout.is_empty() {
+                    eprint!("{}", String::from_utf8_lossy(&output.stdout));
+                }
+                if !output.stderr.is_empty() {
+                    eprint!("{}", String::from_utf8_lossy(&output.stderr));
+                }
+                output.status.success()
+            }
+            Err(_) => false,
+        }
+    } else {
+        child.status().is_ok_and(|status| status.success())
+    };
+    if !ok {
+        warnings.push(format!("rookery: '{name}' hook failed"));
     }
 }
 
-pub fn approve_envrc(config: &Config, dir: &Path) {
+fn approve_envrc_mode(config: &Config, dir: &Path, quiet: bool) {
     let local = dir.join(".envrc");
     if !local.is_file() {
         return;
@@ -1064,7 +1089,22 @@ pub fn approve_envrc(config: &Config, dir: &Path) {
     if trunk != current {
         return;
     }
-    let _ = Command::new("direnv").arg("allow").arg(dir).status();
+    if quiet {
+        if let Ok(output) = Command::new("direnv").arg("allow").arg(dir).output() {
+            if !output.stdout.is_empty() {
+                eprint!("{}", String::from_utf8_lossy(&output.stdout));
+            }
+            if !output.stderr.is_empty() {
+                eprint!("{}", String::from_utf8_lossy(&output.stderr));
+            }
+        }
+    } else {
+        let _ = Command::new("direnv").arg("allow").arg(dir).status();
+    }
+}
+
+pub fn approve_envrc(config: &Config, dir: &Path) {
+    approve_envrc_mode(config, dir, false);
 }
 
 fn tab_rename(task: &str) {

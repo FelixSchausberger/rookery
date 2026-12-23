@@ -25,6 +25,8 @@ Manager module.
 - herdr and OpenCode for `rookery herdr`, `rookery open`, and `rookery title`
 - Rex and its rex-seat TUI plugin for `rookery rex` and the Rex branch of
   `rookery seat` (`REX_BIN` names the CLI)
+- `gh` on the OpenCode server PATH for the plugin's `rookery_cleanup` PR
+  verification; the Rookery package itself does not wrap `gh`
 
 ## Install
 
@@ -67,6 +69,7 @@ and `cargo build --release -p rookery-tui`. The v0.4.0 shell remains as
 | command                                                                            | effect                                                                                     |
 | ---------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
 | `rookery <task> [-- <opencode args>]`                                              | create a workspace and start OpenCode there                                                |
+| `rookery create <workspace> [--json]`                                              | create a jj workspace without launching an agent                                           |
 | `rookery herdr [--json] [--no-focus] [--wait] [--task ID] [<task>]`                | create a workspace in a new herdr tab and start OpenCode                                   |
 | `rookery rex [--json] [--no-focus] [--session ID] [--wait] [--task ID] [<task>]`   | create a workspace in a new Rex window and start OpenCode                                  |
 | `rookery tab <task>`                                                               | create a workspace in a new zellij tab                                                     |
@@ -77,7 +80,7 @@ and `cargo build --release -p rookery-tui`. The v0.4.0 shell remains as
 | `rookery audit [--json]`                                                           | derive the stray, blocked, silent and stale exceptions without writing                     |
 | `rookery why <task>`                                                               | explain each cleanup-gate condition for a root task                                        |
 | `rookery review <task>`                                                            | print the read-only review handoff: PRs, reports and workspace commands                    |
-| `rookery task add [--id ID] [--parent ID] [--notes TEXT] <title...>`               | create a backlog task or a child of an existing task                                       |
+| `rookery task add [--json] [--id ID] [--parent ID] [--notes TEXT] <title...>`      | create a backlog task or a child of an existing task                                       |
 | `rookery task parent [--clear] <child> [<parent>]`                                 | set or clear a task's parent                                                               |
 | `rookery task assign [--move] <task> <workspace>`                                  | group an existing workspace under a task                                                   |
 | `rookery task list [--json]`                                                       | list tasks and their workspaces                                                            |
@@ -107,6 +110,67 @@ unpushed, in-flight, conflict, stale, waitold. The order is a consumer contract.
 `workspace`, `path`, `state`, `hold`, `description`, `session` (title and last
 update), `wait` (reason and age), `clean` (age), and `age` (the workspace
 target's commit age). Task ids are null for ungrouped workspaces.
+
+`rookery create <workspace> [--json]` runs the same creation path as a seat
+(fetch, `jj workspace add`, the create hooks, `ROOKERY_TASK_ASSIGN` and the
+`.envrc` approval) without launching an agent or opening a pane, and refuses an
+existing workspace or directory. `--json` prints one object on stdout,
+`{"workspace":"<name>","dir":"<absolute path>"}`, with warnings and hook output
+on stderr. `rookery task add --json` similarly prints one object,
+`{"id":"<id>","parent":<id|null>}`, and keeps the human output as the default.
+
+## OpenCode plugin
+
+`opencode-plugin/` is a source-only OpenCode plugin package (built as
+`packages.rookery-opencode`) with server (`index.ts`, `./server`) and TUI
+(`tui.tsx`, `./tui`) parts. The host resolves `@opencode/plugin`, `effect`,
+`solid-js` and `@opentui/solid` itself, so the package bundles no dependencies.
+Configure the server part with
+`{ "rookery": "<absolute rookery binary>", "workersDir": "<optional workers dir>" }`;
+`workersDir` defaults to `${XDG_STATE_HOME:-$HOME/.local/state}/opencode/workers`.
+All child processes run through `execFile` with the primary checkout
+(`ctx.location.project.canonical`) as `cwd`, bounded timeouts, and no shell
+interpolation.
+
+The plugin registers three server tools through `ctx.tool.transform`; all
+require a root caller (`context.agent === "orchestrator"` and `!session.parentID`)
+and derive ownership from the tool context, never from model input:
+
+- `rookery_delegate({title, brief})` allocates a task with `task add --json`,
+  creates the seat workspace named after the task id with
+  `ROOKERY_TASK_ASSIGN=<id> rookery create <id> --json`, creates `workersDir`
+  and records `<workersDir>/<id>.md` with `task fact --report`, then creates a
+  `worker` session at that directory with
+  `metadata.rookery = {owner, task, workspace}` and queues the brief plus a
+  generated seat-context block naming the task id, workspace, report path and
+  owner session id. A partial failure keeps the task and workspace and returns
+  the ids with the error.
+- `rookery_send({task, message})` resolves the task's workspace from
+  `rookery ls --json`, finds exactly one root worker session in that directory
+  matching `metadata.rookery.task`/`workspace`, and queues the message; missing
+  or ambiguous sessions refuse.
+- `rookery_cleanup({task, pr})` runs `gh pr view <pr> --json state,url`, maps
+  `OPEN`/`MERGED`/`CLOSED` to `open`/`merged`/`closed`, and records the fact
+  with `rookery task fact <task> --pr <url> --pr-state <state>`. A missing
+  `gh`, timeout, unknown state, malformed output or failed query records
+  nothing and fails closed. A non-`merged` state is returned and refuses
+  removal; only `merged` runs `rookery task done <task>` and
+  `rookery clean --apply`, returning their outputs and blockers. It never
+  passes `--force` and never calls `rm`, `workmux` or deletes directories.
+
+The TUI part subscribes to session events through `ctx.data.listen`, reads
+active sessions and their metadata through the connected server client/data,
+counts active sessions whose `metadata.rookery.owner` matches the current
+orchestrator root (the former workmux `{workers}` semantics), and renders
+`N working` in `prompt.footer` (empty at zero, since `cli.json` hides the
+session sidebar). It shares the package's metadata and counting helpers, never
+shells out, and needs no extra server endpoint; if the shared-server/native
+client TUI loading does not work in the Phase 2 spike, the same package goes
+into the `cli.json` client plugin list as fallback.
+
+The server part adds no session hooks, event watchers or wake logic; `rookery
+review <task>` stays a read-only CLI command in the orchestrator's shell
+allowlist, and there is no `rookery task pr` subcommand.
 
 ## Workspace states
 
@@ -169,11 +233,11 @@ version 2: a card gains `pr_state` and `orchestrator`, each root gains
 
 The cleanup gate is derived, never stored. A root is eligible when its status is
 `done`, no workspace in the subtree is parked, live, unpushed, in flight, or
-conflicted, every recorded PR is `merged` or `closed`, every recorded report
-path exists, and every child task is `done`. The blockers name the refusal, so
-the board and a person can see what is left. The lead seat is reported
-separately: it never makes the workers ineligible, and `clean --apply` keeps it
-until release.
+conflicted, every recorded PR is `merged` (a recorded `closed`, `open`,
+`unknown` or missing state blocks cleanup), every recorded report path exists,
+and every child task is `done`. The blockers name the refusal, so the board and
+a person can see what is left. The lead seat is reported separately: it never
+makes the workers ineligible, and `clean --apply` keeps it until release.
 
 `rookery why <task>` prints the gate condition by condition: the task status,
 every recorded PR state, every report path, each child's status, and each
@@ -497,8 +561,10 @@ nix flake check
 nix build .#rookery
 nix build .#rookery-tui
 nix build .#rookery-legacy
+nix build .#rookery-opencode
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
+node --test opencode-plugin/test.ts
 bash tests/board.sh
 bash tests/tasks.sh
 bash tests/reap.sh
@@ -511,13 +577,20 @@ real workspace or the user's cache.
 
 `tests/tasks.sh` adds the task layer against the same kind of fixture and a fake
 herdr: the NDJSON board, store writes and concurrent writers, maintenance across
-rename and removal, cleanup marks and the sweep, seat focus, task seats, and
-corrupt-store handling.
+rename and removal, cleanup marks and the sweep, seat focus, task seats, JSON
+task add and headless create, the merged-only cleanup gate, and corrupt-store
+handling.
+
+`opencode-plugin/test.ts` exercises the plugin's pure command and metadata
+mapping, worker-count helpers, package `./tui` export, root-orchestrator
+refusal, the delegate/send/cleanup flows with a fake `rookery` and `gh`, and
+cleanup refusal of non-merged or failed `gh` states.
 
 The workspace tests cover classification, the cache key, absorption, the task
 store's atomicity, the lifecycle safety checks, lane derivation, key handling,
 and the `TestBackend` buffer snapshots. `checks.rookery-parity` runs the same
-fixture against the v0.4.0 shell and the Rust CLI.
+fixture against the v0.4.0 shell and the Rust CLI; `checks.rookery-opencode`
+runs the Node plugin test.
 
 ## License
 

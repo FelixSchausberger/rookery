@@ -103,15 +103,36 @@
             mainProgram = "rookery-tui";
           };
         };
+        # Source-only OpenCode plugin package with server and TUI parts. The
+        # host loads it from its immutable store directory and resolves
+        # @opencode/plugin, effect, solid-js and @opentui/solid itself, so no
+        # dependencies are bundled here.
+        rookeryOpencode = pkgs.runCommand "rookery-opencode" {} ''
+          cp -r ${./opencode-plugin} $out
+        '';
       in {
         packages.rookery = rookeryRs;
         packages.rookery-legacy = rookeryLegacy;
         packages.rookery-tui = rookeryTui;
+        packages.rookery-opencode = rookeryOpencode;
         packages.default = rookeryRs;
 
         # The TUI links rookery-core; the check builds the workspace member and
         # runs its key-handling and TestBackend snapshot tests in the sandbox.
         checks.rookery-tui = rookeryTui;
+
+        # The plugin's Node test covers argument construction, role refusal,
+        # session metadata, worker-count helpers, package exports and the
+        # fail-closed gh mapping with fake executables.
+        checks.rookery-opencode =
+          pkgs.runCommand "rookery-opencode-test" {
+            nativeBuildInputs = [pkgs.nodejs];
+          } ''
+            cp -r ${./opencode-plugin} plugin
+            chmod -R u+w plugin
+            node --test plugin/test.ts
+            touch $out
+          '';
 
         # The board's classification, cache key and freshness rules against a
         # fixture repository: cold/warm/serial/parallel output equality,

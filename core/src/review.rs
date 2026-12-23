@@ -131,7 +131,7 @@ fn workspace_lines(board: &Board, task: &Task, workspace: &str) -> String {
         State::Conflict => out.push_str(&format!("    cd {dir} && jj resolve --list\n")),
         _ => {}
     }
-    if !matches!(task.pr_state.as_deref(), Some("merged") | Some("closed")) {
+    if task.pr_state.as_deref() != Some("merged") {
         if let Some(pr) = &task.pr {
             out.push_str(&format!("    gh pr view {}\n", shell_quote(pr)));
         }

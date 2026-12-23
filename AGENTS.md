@@ -5,12 +5,14 @@ Repository guidance for AI agents working on `rookery`.
 ## Scope
 
 `rookery` is a jj workspace manager for coding agents. The core is a Rust
-Cargo workspace (`core/`), and the CLI (`cli/`) and the board (`tui/`) are
-frontends over it. The CLI keeps the text and JSON consumer contract; the TUI
-links the core and renders its read model. The v0.4.0 bash implementation
-remains as `rookery-legacy` for one release as the parity oracle and rollback;
-it is frozen. The agent/terminal backend abstraction is planned, not present;
-do not introduce it beyond the `SeatBackend` and `SessionProvider` traits.
+Cargo workspace (`core/`), the CLI (`cli/`) and the board (`tui/`) are
+frontends over it, and `opencode-plugin/` is the source-only OpenCode plugin
+package with server and TUI parts. The CLI keeps the text and JSON consumer
+contract; the TUI links the core and renders its read model. The v0.4.0 bash
+implementation remains as `rookery-legacy` for one release as the parity oracle
+and rollback; it is frozen. The agent/terminal backend abstraction is planned,
+not present; do not introduce it beyond the `SeatBackend` and `SessionProvider`
+traits.
 
 ## Layout
 
@@ -18,6 +20,10 @@ do not introduce it beyond the `SeatBackend` and `SessionProvider` traits.
   the board read model and the derived lanes
 - `cli/`: the `rookery` binary (clap)
 - `tui/`: the board, a workspace member that depends on `rookery-core`
+- `opencode-plugin/`: the source-only OpenCode plugin package with server
+  (`index.ts`) and TUI (`tui.tsx`) parts, built as `packages.rookery-opencode`
+  (the host resolves `@opencode/plugin`, `effect`, `solid-js` and
+  `@opentui/solid`; no bundled dependencies)
 - `packages/rookery.nix`: the v0.4.0 shell, shipped as `rookery-legacy`
 - `nix/module.nix`: `programs.rookery` options, the configured CLI and TUI
   wrappers, and the GC service
@@ -67,9 +73,34 @@ do not introduce it beyond the `SeatBackend` and `SessionProvider` traits.
   a rename follows it. Never archive a task with a live lead seat.
 - The cleanup gate is derived in `core`, never stored. It is true only for a
   done task whose subtree has no wait, live process, unpushed, in-flight, or
-  conflicted workspace, whose recorded PRs are merged or closed, whose recorded
+  conflicted workspace, whose recorded PRs are all `merged` (a recorded
+  `closed`, `open`, `unknown` or missing state blocks cleanup), whose recorded
   reports exist, and whose children are done. Do not add a second approval
   flag: the existing `task done` caller check is the human approval.
+- `rookery create <workspace> [--json]` reuses `core::lifecycle::create` and
+  never launches an agent; `--json` prints one `{"workspace","dir"}` object on
+  stdout. `rookery task add --json` prints one `{"id","parent"}` object. Keep
+  warnings and hook output on stderr so the JSON contract stays one object.
+- The OpenCode server part registers only `rookery_delegate`, `rookery_send`
+  and `rookery_cleanup` through `ctx.tool.transform`. Every tool refuses unless
+  the caller is a root orchestrator (`context.agent === "orchestrator"` and
+  `!session.parentID`) and derives ownership from the tool context. Every
+  `execFile` call passes `cwd: ctx.location.project.canonical`, uses bounded
+  timeouts, and never uses a shell. Delegate appends a generated seat-context
+  block naming task id, workspace, report path and owner session id; send finds
+  exactly one root worker session matching `metadata.rookery.task`/`workspace`;
+  cleanup maps `gh pr view --json state,url` through `task fact` and removes
+  only on `MERGED`, never passing `--force` and never calling `rm`, `workmux` or
+  deleting directories. The server part adds no session hooks, event watchers or
+  wake logic, no `task pr`, and the Rookery package does not wrap `gh`.
+- The OpenCode TUI part (`tui.tsx`, `./tui`) shares the same package and
+  metadata helpers: it subscribes to session events via `ctx.data.listen`, reads
+  active sessions and metadata through the connected client/data, counts active
+  sessions whose `metadata.rookery.owner` matches the current orchestrator root
+  (matching the former workmux `{workers}` semantics) and renders `N working`
+  in `prompt.footer` (hidden at zero because `cli.json` hides the sidebar). Never
+  shell out or duplicate the server metadata/counting logic; the same package
+  goes into `cli.json` client plugins only as the Phase 2 load fallback.
 - The Rex launcher creates the workspace in `core`, then drives `rex window
 new`. Resolve the session from `--session`, `REX_BLOCK`, the caller's
   rex-seat claim, or the only running session; an ambiguous claim is an error,
@@ -95,12 +126,15 @@ nix flake check
 nix build .#rookery
 nix build .#rookery-tui
 nix build .#rookery-legacy
+nix build .#rookery-opencode
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
+node --test opencode-plugin/test.ts
 bash tests/reap.sh
 ```
 
 `nix flake check` builds `checks.rookery-board`, `checks.rookery-tasks`,
-`checks.rookery-reap`, `checks.rookery-tui`, and `checks.rookery-parity` (the
+`checks.rookery-reap`, `checks.rookery-tui`, `checks.rookery-opencode` (the
+Node plugin test for server and TUI helpers), and `checks.rookery-parity` (the
 shell oracle against the Rust CLI). CI runs all of the above on every push and
 pull request.

@@ -1,0 +1,12 @@
+{
+  "name": "rookery-opencode",
+  "version": "0.1.0",
+  "description": "OpenCode server and TUI plugin for Rookery: delegates worker seats, queues follow-ups, lands cleanup only after a verified merged PR, and renders the owned active worker count in the prompt footer. Loaded from its immutable store directory by opencode.jsonc or cli.json.",
+  "type": "module",
+  "exports": {
+    "./server": "./index.ts",
+    "./tui": "./tui.tsx",
+    ".": "./index.ts"
+  },
+  "license": "MIT"
+}
