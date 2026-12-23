@@ -229,6 +229,65 @@ rookery task parent leaf epic >/dev/null
 rookery task archive leaf >/dev/null
 rookery task archive epic >/dev/null
 
+# --- JSON task add and headless create ------------------------------------
+out=$(rookery task add --json "JSON task")
+json_ok "$out"
+[ "$(printf '%s\n' "$out" | wc -l)" -eq 1 ] || fail "task add --json printed more than one line: $out"
+printf '%s' "$out" | jq -e '.id == "json-task" and .parent == null' >/dev/null 2>&1 || fail "task add --json root shape is wrong: $out"
+out=$(rookery task add --json --parent json-task "JSON child")
+json_ok "$out"
+printf '%s' "$out" | jq -e '.id == "json-child" and .parent == "json-task"' >/dev/null 2>&1 || fail "task add --json parent shape is wrong: $out"
+rookery task list | grep -Eq '^    json-child +open' || fail "task add --json changed the human task list"
+rookery task archive json-child >/dev/null
+rookery task archive json-task >/dev/null
+
+mkdir -p "$work/noagent-bin"
+cat >"$work/noagent-bin/opencode" <<EOF
+#!$bash_bin
+printf 'launched\n' >>"$work/noagent.log"
+EOF
+chmod +x "$work/noagent-bin/opencode"
+hook_marker="$work/create-hook-ran"
+pre_hook="printf 'pre\n' >'$hook_marker'"
+post_hook="printf 'post\n' >>'$hook_marker'; printf 'hook stdout\n'"
+rookery task add --id create-task "Create task" >/dev/null
+out=$(PATH="$work/noagent-bin:$PATH" \
+	ROOKERY_TASK_ASSIGN=create-task \
+	ROOKERY_HOOK_PRE_CREATE="$pre_hook" \
+	ROOKERY_HOOK_POST_CREATE="$post_hook" \
+	rookery create create-ws --json 2>"$work/create.err")
+json_ok "$out"
+[ "$(printf '%s\n' "$out" | wc -l)" -eq 1 ] || fail "create --json printed more than one line: $out"
+printf '%s' "$out" | jq -e '.workspace == "create-ws"' >/dev/null 2>&1 || fail "create --json workspace is wrong: $out"
+create_dir=$(printf '%s' "$out" | jq -r '.dir')
+case "$create_dir" in
+/*) ;;
+*) fail "create --json dir is not absolute: $out" ;;
+esac
+[ "$create_dir" = "$(realpath -m "$ROOKERY_BASE/${ws_prefix}create-ws")" ] || fail "create --json dir is wrong: $out"
+[ -d "$create_dir" ] || fail "create --json did not create the workspace directory: $out"
+jj --ignore-working-copy workspace list -T 'name ++ "\n"' | grep -qx "create-ws" || fail "create --json did not add a jj workspace"
+[ ! -e "$work/noagent.log" ] || fail "create --json launched an agent"
+grep -Fq "hook stdout" "$work/create.err" || fail "create --json lost hook output on stderr: $(cat "$work/create.err")"
+[ "$(cat "$hook_marker" 2>/dev/null || true)" = "$(printf 'pre\npost')" ] || fail "create --json did not run both create hooks"
+printf '%s\n' "$(rookery task list --json)" | jq -e 'select(.id == "create-task" and (.workspaces | index("create-ws") != null))' >/dev/null 2>&1 || fail "create --json did not honor ROOKERY_TASK_ASSIGN"
+
+if out=$(rookery create create-ws --json 2>"$work/create-existing.err"); then
+	fail "create --json accepted an existing workspace"
+fi
+[ -z "$out" ] || fail "create --json printed stdout on refusal: $out"
+grep -Fq "already exists" "$work/create-existing.err" || fail "create --json did not report the existing workspace: $(cat "$work/create-existing.err")"
+mkdir -p "$ROOKERY_BASE/${ws_prefix}occupied"
+if out=$(rookery create occupied --json 2>"$work/create-dir.err"); then
+	fail "create --json accepted an existing directory"
+fi
+[ -z "$out" ] || fail "create --json printed stdout on directory refusal: $out"
+grep -Fq "path already exists" "$work/create-dir.err" || fail "create --json did not report the existing directory: $(cat "$work/create-dir.err")"
+rmdir "$ROOKERY_BASE/${ws_prefix}occupied"
+
+rookery rm --force create-ws >/dev/null
+rookery task archive create-task >/dev/null
+
 # Recursive done marks the whole subtree; plain done refuses a lead.
 rookery task add --id lead-task "Lead task" >/dev/null
 rookery task add --id worker-task --parent lead-task "Worker task" >/dev/null
@@ -448,6 +507,14 @@ gate=$(rookery ls --tasks --json | jq -c --arg id gate '[.. | objects | select(.
 why=$(rookery why gate)
 printf '%s' "$why" | grep -Fq "cleanup blocked" || fail "why did not report the open PR: $why"
 printf '%s' "$why" | grep -Fq "FAIL pr open (gate)" || fail "why missed the open PR: $why"
+
+# A closed PR also blocks: only merged releases cleanup.
+rookery task fact gate --pr-state closed >/dev/null
+gate=$(rookery ls --tasks --json | jq -c --arg id gate '[.. | objects | select(.id == $id)][0]')
+[ "$(printf '%s' "$gate" | jq -r '.cleanup_eligible')" = "false" ] || fail "a closed PR stayed eligible: $gate"
+[ "$(printf '%s' "$gate" | jq -r '[.cleanup_blockers[] | select(startswith("pr closed"))] | length')" -eq 1 ] || fail "the closed PR blocker is missing: $gate"
+why=$(rookery why gate)
+printf '%s' "$why" | grep -Fq "FAIL pr closed (gate)" || fail "why missed the closed PR: $why"
 rookery task fact gate --pr-state merged >/dev/null
 
 # A missing report refuses the gate; restoring it clears the refusal.
@@ -532,6 +599,12 @@ printf '%s' "$out" | grep -Fq "grouped under 'review-root'" || fail "review did 
 # A child review names its root.
 review=$(rookery review review-a)
 printf '%s' "$review" | grep -Fq "worker of review-root" || fail "child review lost its root: $review"
+
+# A closed PR still shows the gh inspect command in the review handoff.
+rookery task fact review-b --pr-state closed >/dev/null
+review=$(rookery review review-root)
+printf '%s' "$review" | grep -Fq "pr https://example.invalid/pr/b (closed)" || fail "review missed the closed PR: $review"
+printf '%s' "$review" | grep -Fq "gh pr view https://example.invalid/pr/b" || fail "review dropped gh pr view for a closed PR: $review"
 
 # Clean up the fixture so the audit and lane assertions stay about their own.
 rookery rm --force review-a >/dev/null

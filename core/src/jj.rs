@@ -355,18 +355,45 @@ pub fn repo_id(root: &Path) -> String {
 }
 
 pub fn add(path: &Path, name: &str, trunk: &str) -> Result<()> {
+    add_mode(path, name, trunk, false)
+}
+
+/// Create a workspace without letting jj's narration reach stdout. Used by
+/// the JSON create command, where stdout is one machine-readable object; any
+/// narration is forwarded to stderr.
+pub fn add_quiet(path: &Path, name: &str, trunk: &str) -> Result<()> {
+    add_mode(path, name, trunk, true)
+}
+
+fn add_mode(path: &Path, name: &str, trunk: &str, quiet: bool) -> Result<()> {
     let message = format!("{name}: started from {trunk}");
-    run_status(&[
+    let dir = path.to_string_lossy();
+    let args = [
         "workspace",
         "add",
-        &path.to_string_lossy(),
+        dir.as_ref(),
         "--name",
         name,
         "-r",
         trunk,
         "-m",
         &message,
-    ])
+    ];
+    if !quiet {
+        return run_status(&args);
+    }
+    let output = run_in(None, &args, false)?;
+    if !output.stdout.is_empty() {
+        eprint!("{}", String::from_utf8_lossy(&output.stdout));
+    }
+    if !output.stderr.is_empty() {
+        eprint!("{}", String::from_utf8_lossy(&output.stderr));
+    }
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(Error::message("rookery: jj workspace failed".to_string()))
+    }
 }
 
 pub fn forget(name: &str) -> Result<()> {
